@@ -10,7 +10,7 @@ from herbie import Herbie
 
 # 1. Cerca l'ultimo run disponibile del modello GFS (0.25 gradi)
 H = None
-for hours_back in:
+for hours_back in range(3, 18, 3):
     try:
         t_try = datetime.datetime.utcnow() - datetime.timedelta(hours=hours_back)
         run_hour = (t_try.hour // 6) * 6
