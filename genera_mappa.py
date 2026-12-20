@@ -63,11 +63,7 @@ def setup_map():
     return fig, ax
 
 def add_footer(ax):
-    txt = ax.text(
-        0.99, 0.015, "© www.progettoscienze.com",
-        transform=ax.transAxes, fontsize=10, fontweight="bold",
-        color="#111111", ha="right", va="bottom", zorder=10
-    )
+    txt = ax.text(0.99, 0.015, "© www.progettoscienze.com", transform=ax.transAxes, fontsize=10, fontweight="bold", color="#111111", ha="right", va="bottom", zorder=10)
     txt.set_path_effects([path_effects.withStroke(linewidth=2.5, foreground="white")])
 
 # ==============================================================================
@@ -107,31 +103,26 @@ plt.close(fig)
 # ==============================================================================
 # MAPPA 2: GEOPOTENZIALE 500 hPa (dam) + ISOTERME 500 hPa + VENTI 500 hPa
 # ==============================================================================
-z500 = gaussian_filter(ds_z500["gh"].values / 10.0, sigma=2.0)   # decametri (dam)
-t500 = gaussian_filter(ds_t500["t"].values - 273.15, sigma=1.8)  # °C
-u500 = ds_u500["u"].values * 1.94384  # nodi (kt)
-v500 = ds_v500["v"].values * 1.94384  # nodi (kt)
+z500 = gaussian_filter(ds_z500["gh"].values / 10.0, sigma=2.0)
+t500 = gaussian_filter(ds_t500["t"].values - 273.15, sigma=1.8)
+u500 = ds_u500["u"].values * 1.94384
+v500 = ds_v500["v"].values * 1.94384
 
 fig, ax = setup_map()
 
-# Sfondo colorato: Geopotenziale a 500 hPa (dam)
 cf5 = ax.contourf(lons, lats, z500, levels=np.arange(496, 604, 4), cmap="Spectral_r", alpha=0.68, extend="both", zorder=2)
 cbar5 = plt.colorbar(cf5, ax=ax, orientation="horizontal", pad=0.03, aspect=40, shrink=0.82)
 cbar5.set_label("Altezza Geopotenziale a 500 hPa (dam)", fontsize=10, fontweight="bold")
 
-# Linee nere continue: Geopotenziale 500 hPa (ogni 4 dam)
 cs_z = ax.contour(lons, lats, z500, levels=np.arange(496, 604, 4), colors="black", linewidths=1.3, zorder=5)
 ax.clabel(cs_z, inline=True, fontsize=8, fmt="%d")
 
-# Linee tratteggiate blu scuro: Isoterme a 500 hPa (ogni 4 °C)
 cs_t5 = ax.contour(lons, lats, t500, levels=np.arange(-48, -4, 4), colors="#002266", linestyles="dashed", linewidths=1.0, zorder=6)
 ax.clabel(cs_t5, inline=True, fontsize=7.5, fmt="%d°")
 
-# Vettori del vento a 500 hPa (barbe meteorologiche in nodi)
 skip = 9
 ax.barbs(lons[::skip], lats[::skip], u500[::skip, ::skip], v500[::skip, ::skip], length=5.2, linewidth=0.65, color="#222222", zorder=7)
 
-# Centri di Bassa (B) e Alta (A) pressione in quota a 500 hPa (in dam)
 min_z = (z500 == minimum_filter(z500, size=28)) & (z500 < 548)
 max_z = (z500 == maximum_filter(z500, size=28)) & (z500 > 564)
 
@@ -149,23 +140,4 @@ plt.title(f"www.progettoscienze.com  |  500 hPa: Geopotenziale (dam), Isoterme (
 add_footer(ax)
 plt.tight_layout()
 plt.savefig("mappa_500hpa.png", bbox_inches="tight")
-    f"Modello GFS - Run: {date_str} UTC",
-    fontsize=12,
-    fontweight="bold",
-    pad=12
-)
-
-txt = ax.text(
-    0.99, 0.015, "© www.progettoscienze.com",
-    transform=ax.transAxes,
-    fontsize=10,
-    fontweight="bold",
-    color="#111111",
-    ha="right",
-    va="bottom",
-    zorder=10
-)
-txt.set_path_effects([path_effects.withStroke(linewidth=2.5, foreground="white")])
-
-plt.tight_layout()
-plt.savefig("mappa.png", bbox_inches="tight")
+plt.close(fig)
