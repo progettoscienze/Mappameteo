@@ -90,7 +90,7 @@ cs_warm = ax.contour(lons, lats, warm_front, levels=[0], colors="#cc0000", linew
 
 # Aggiunge simboli frontali (triangoli blu e semicerchi rossi) lungo le linee
 for collection, marker, col in [(cs_cold.collections, "^", "#0044cc"), (cs_warm.collections, "o", "#cc0000")]:
-    for path in collection[0].get_paths():
+    for path in paths:
         verts = path.vertices
         if len(verts) > 12:
             step = max(8, len(verts) // 10)
