@@ -31,7 +31,7 @@ ds_t = H.xarray(":TMP:850 mb:")
 ds_u = H.xarray(":UGRD:850 mb:")
 ds_v = H.xarray(":VGRD:850 mb:")
 
-# 2. Ritaglia area Europa completa (Atlantico -> Russia occ., Nord Africa -> Scandinavia)
+# 2. Ritaglia area Europa completa
 lon_min, lon_max = -25, 45
 lat_min, lat_max = 28, 70
 
@@ -72,9 +72,7 @@ ax.clabel(cs_t, inline=True, fontsize=7, fmt="%d°")
 # 5. Calcolo automatico dei fronti (gradiente termico + avvezione a 850 hPa)
 dT_dy, dT_dx = np.gradient(temp850)
 grad_mag = np.hypot(dT_dx, dT_dy)
-# Avvezione termica: positiva = aria calda avanza (fronte caldo), negativa = aria fredda avanza (fronte freddo)
 advection = -(u850 * dT_dx + v850 * dT_dy)
-# Parametro frontale (dove il gradiente cambia bruscamente)
 dG_dy, dG_dx = np.gradient(grad_mag)
 tfp = -(dG_dx * (dT_dx / (grad_mag + 1e-5)) + dG_dy * (dT_dy / (grad_mag + 1e-5)))
 
@@ -84,12 +82,11 @@ front_mask = (grad_mag > soglia_grad) & (np.abs(tfp) < 0.04)
 cold_front = np.where(front_mask & (advection < -0.5), tfp, np.nan)
 warm_front = np.where(front_mask & (advection > 0.5), tfp, np.nan)
 
-# Disegna linee frontali fredde (blu) e calde (rosso)
 cs_cold = ax.contour(lons, lats, cold_front, levels=[0], colors="#0044cc", linewidths=2.4, zorder=6)
 cs_warm = ax.contour(lons, lats, warm_front, levels=[0], colors="#cc0000", linewidths=2.4, zorder=6)
 
-# Aggiunge simboli frontali (triangoli blu e semicerchi rossi) lungo le linee
-for collection, marker, col in [(cs_cold.collections, "^", "#0044cc"), (cs_warm.collections, "o", "#cc0000")]:
+# Aggiunge simboli frontali (triangoli blu e semicerchi rossi) usando get_paths()
+for paths, marker, col in [(cs_cold.get_paths(), "^", "#0044cc"), (cs_warm.get_paths(), "o", "#cc0000")]:
     for path in paths:
         verts = path.vertices
         if len(verts) > 12:
@@ -111,7 +108,6 @@ plt.title(
     pad=12
 )
 
-# Firma Copyright in basso a destra sulla mappa
 txt = ax.text(
     0.99, 0.015, "© www.progettoscienze.it",
     transform=ax.transAxes,
