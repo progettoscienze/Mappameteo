@@ -26,6 +26,7 @@ jobs:
 
       - name: Genera mappe
         run: python genera_mappa.py
+        python precipitazione_italia.py
 
       - name: Salva immagini nel repository
         run: |
