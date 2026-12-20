@@ -24,13 +24,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libeccodes-dev libgeos-dev libproj-dev proj-data proj-bin
           pip install -r requirements.txt
 
-      - name: Genera mappa
+      - name: Genera mappe
         run: python genera_mappa.py
 
-      - name: Salva immagine nel repository
+      - name: Salva immagini nel repository
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add mappa.png
-          git commit -m "Aggiornamento automatico mappa" || exit 0
+          git add *.png
+          git commit -m "Aggiornamento automatico mappe" || exit 0
           git push
