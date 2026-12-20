@@ -1,0 +1,36 @@
+name: Aggiorna Mappa Meteo
+
+on:
+  schedule:
+    - cron: '30 4,10,16,22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Imposta Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa dipendenze di sistema e Python
+        run: |
+          sudo apt-get update && sudo apt-get install -y libeccodes-dev libgeos-dev libproj-dev proj-data proj-bin
+          pip install -r requirements.txt
+
+      - name: Genera mappa
+        run: python genera_mappa.py
+
+      - name: Salva immagine nel repository
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add mappa.png
+          git commit -m "Aggiornamento automatico mappa" || exit 0
+          git push
