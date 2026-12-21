@@ -1,6 +1,5 @@
 import datetime
 import io
-import time
 import requests
 import numpy as np
 import pandas as pd
@@ -32,7 +31,6 @@ def generate_maps(target_dt):
     # 1. SCARICAMENTO PRESSIONE AL SUOLO ALLINEATA A target_dt (METAR + NDBC)
     # ==========================================================================
     print("1/3 - Scaricamento e allineamento METAR globali (NOAA AWC)...")
-    # Usiamo l'API/cache AWC o il file cache completo
     metar_url = "https://aviationweather.gov"
     df_metar = pd.read_csv(metar_url, compression="gzip", skiprows=5, low_memory=False)
 
