@@ -12,7 +12,6 @@ from scipy.ndimage import gaussian_filter, minimum_filter, maximum_filter
 
 
 def get_latest_synoptic_time():
-    """Calcola l'ultimo ciclo sinottico utile (00 o 12 UTC) considerando ~3h di ritardo dei TEMP."""
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     ref_time = now_utc - datetime.timedelta(hours=3)
     synop_hour = (ref_time.hour // 12) * 12
@@ -21,20 +20,16 @@ def get_latest_synoptic_time():
 
 def generate_maps(target_dt):
     date_str = target_dt.strftime("%Y-%m-%d %H:00")
-    print(f"\n[{datetime.datetime.now(datetime.timezone.utc):%H:%M:%S} UTC] Avvio analisi osservata per il ciclo: {date_str} UTC")
+    print(f"Avvio analisi osservata per il ciclo: {date_str} UTC")
 
-    # Finestra temporale di allineamento al suolo (±45 minuti attorno al ciclo sinottico)
     win_start = target_dt - datetime.timedelta(minutes=45)
     win_end = target_dt + datetime.timedelta(minutes=45)
 
-    # ==========================================================================
-    # 1. SCARICAMENTO PRESSIONE AL SUOLO ALLINEATA A target_dt (METAR + NDBC)
-    # ==========================================================================
-    print("1/3 - Scaricamento e allineamento METAR globali (NOAA AWC)...")
-    metar_url = "https://aviationweather.gov"
+    # 1. METAR globali
+    print("1/3 - Scaricamento METAR...")
+    metar_url = "https://" + "aviationweather.gov/data/cache/metars.cache.csv.gz"
     df_metar = pd.read_csv(metar_url, compression="gzip", skiprows=5, low_memory=False)
 
-    # Conversione observation_time in UTC naive e filtro sulla finestra sinottica
     df_metar["obs_dt"] = pd.to_datetime(df_metar["observation_time"], utc=True, errors="coerce").dt.tz_localize(None)
     df_metar["time_diff"] = (df_metar["obs_dt"] - target_dt).abs()
 
@@ -45,14 +40,13 @@ def generate_maps(target_dt):
         (df_metar["sea_level_pressure_mb"].between(940, 1065))
     ][["station_id", "latitude", "longitude", "sea_level_pressure_mb", "time_diff"]].copy()
 
-    # Per ogni stazione prende il dato più vicino all'ora sinottica esatta (00Z o 12Z)
     df_sfc_land = df_sfc_land.sort_values("time_diff").drop_duplicates(subset=["station_id"])
     df_sfc_land = df_sfc_land[["station_id", "latitude", "longitude", "sea_level_pressure_mb"]]
     df_sfc_land.columns = ["id", "lat", "lon", "mslp"]
 
-    # 2B. Boe marine e navi meteo (NOAA NDBC latest_obs)
-    print("2/3 - Scaricamento e allineamento dati oceanici boe/navi (NOAA NDBC)...")
-    ndbc_url = "https://noaa.gov"
+    # 2. Boe marine NDBC
+    print("2/3 - Scaricamento boe NDBC...")
+    ndbc_url = "https://" + "www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt"
     try:
         resp_ndbc = requests.get(ndbc_url, timeout=30)
         lines = resp_ndbc.text.splitlines()
@@ -63,7 +57,6 @@ def generate_maps(target_dt):
             names=header,
             na_values=["MM", "9999.0", "999.0"]
         )
-        # Ricostruzione timestamp UTC dai campi YY MM DD hh mm
         df_ndbc["obs_dt"] = pd.to_datetime(
             dict(year=df_ndbc["YY"], month=df_ndbc["MM"], day=df_ndbc["DD"], hour=df_ndbc["hh"], minute=df_ndbc["mm"]),
             errors="coerce"
@@ -80,20 +73,18 @@ def generate_maps(target_dt):
         df_sfc_sea = df_sfc_sea.sort_values("time_diff").drop_duplicates(subset=["STN"])
         df_sfc_sea = df_sfc_sea[["STN", "LAT", "LON", "PRES"]]
         df_sfc_sea.columns = ["id", "lat", "lon", "mslp"]
-        print(f"   -> Allineate {len(df_sfc_land)} stazioni terrestri e {len(df_sfc_sea)} boe/navi a {date_str} UTC.")
+        print(f"Allineate {len(df_sfc_land)} stazioni terrestri e {len(df_sfc_sea)} boe/navi.")
     except Exception as e:
-        print(f"   -> Avviso: feed boe NDBC non disponibile ({e}), proseguo solo con METAR.")
+        print(f"Avviso boe NDBC: {e}")
         df_sfc_sea = pd.DataFrame(columns=["id", "lat", "lon", "mslp"])
 
     df_mslp = pd.concat([df_sfc_land, df_sfc_sea], ignore_index=True)
 
-    # ==========================================================================
-    # 2. SCARICAMENTO TEMPERATURA 850 hPa (RADIOSONDAGGI - IOWA MESONET)
-    # ==========================================================================
-    print("3/3 - Scaricamento radiosondaggi 850 hPa (IEM RAOB)...")
+    # 3. Radiosondaggi 850 hPa
+    print("3/3 - Scaricamento radiosondaggi...")
     sts = target_dt.strftime("%Y-%m-%dT%H:%MZ")
     ets = (target_dt + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%MZ")
-    raob_url = f"https://iastate.edu{sts}&ets={ets}&dl=1"
+    raob_url = "https://" + f"mesonet.agron.iastate.edu/cgi-bin/request/raob.py?sts={sts}&ets={ets}&dl=1"
 
     resp_raob = requests.get(raob_url, timeout=60)
     df_raob = pd.read_csv(io.StringIO(resp_raob.text), low_memory=False)
@@ -103,19 +94,17 @@ def generate_maps(target_dt):
         (df_raob["tmpc"].notna())
     ][["station", "tmpc"]].drop_duplicates(subset=["station"])
 
-    stations_url = "https://iastate.edu"
+    stations_url = "https://" + "mesonet.agron.iastate.edu/sites/networks.php?network=RAOB&format=csv"
     df_st = pd.read_csv(stations_url)
     df_850 = pd.merge(df_850, df_st[["stid", "lat", "lon"]], left_on="station", right_on="stid")
     df_850 = df_850[(df_850["lat"] >= 12) & (df_850["tmpc"].between(-55, 45))]
-    print(f"   -> Recuperati {len(df_850)} radiosondaggi validi a 850 hPa nell'Emisfero Nord.")
+    print(f"Recuperati {len(df_850)} radiosondaggi validi a 850 hPa.")
 
     if len(df_mslp) < 50 or len(df_850) < 20:
-        print("   -> Dati insufficienti per il ciclo corrente, salto il rendering.")
+        print("Dati insufficienti per il ciclo corrente.")
         return False
 
-    # ==========================================================================
-    # 3. INTERPOLAZIONE SU GRIGLIA REGOLARE
-    # ==========================================================================
+    # 4. Interpolazione
     grid_lon = np.linspace(-180, 180, 361)
     grid_lat = np.linspace(12, 90, 79)
     LON, LAT = np.meshgrid(grid_lon, grid_lat)
@@ -138,9 +127,7 @@ def generate_maps(target_dt):
     mslp_grid = interpolate_to_grid(df_mslp["lon"].values, df_mslp["lat"].values, df_mslp["mslp"].values, sigma=2.0)
     t850_grid = interpolate_to_grid(df_850["lon"].values, df_850["lat"].values, df_850["tmpc"].values, sigma=2.6)
 
-    # ==========================================================================
-    # 4. PLOTTING E SALVATAGGIO
-    # ==========================================================================
+    # 5. Plotting
     def render_synoptic_map(projection, extent, filename, title_area, is_polar=True):
         fig = plt.figure(figsize=(14, 13 if is_polar else 10), dpi=150)
         ax = plt.axes(projection=projection)
@@ -194,3 +181,34 @@ def generate_maps(target_dt):
             lo, la = grid_lon[x], grid_lat[y]
             in_bounds = (22 < la < 84) if is_polar else (lon_min + 2 < lo < lon_max - 2 and lat_min + 2 < la < lat_max - 2)
             if in_bounds:
+                tb = ax.text(lo, la, f"B\n{int(round(mslp_grid[y, x]))}", color="#cc0000", fontsize=10, fontweight="bold", ha="center", va="center", transform=ccrs.PlateCarree(), zorder=8)
+                tb.set_path_effects([path_effects.withStroke(linewidth=2.5, foreground="white")])
+
+        for y, x in np.argwhere(local_max):
+            lo, la = grid_lon[x], grid_lat[y]
+            in_bounds = (22 < la < 84) if is_polar else (lon_min + 2 < lo < lon_max - 2 and lat_min + 2 < la < lat_max - 2)
+            if in_bounds:
+                ta = ax.text(lo, la, f"A\n{int(round(mslp_grid[y, x]))}", color="#0044cc", fontsize=10, fontweight="bold", ha="center", va="center", transform=ccrs.PlateCarree(), zorder=8)
+                ta.set_path_effects([path_effects.withStroke(linewidth=2.5, foreground="white")])
+
+        leg = ax.legend(loc="lower left", fontsize=8, framealpha=0.85, markerscale=1.5)
+        leg.set_zorder(10)
+
+        plt.title(
+            f"progettoscienze.com  |  Analisi Sinottica Reale ({title_area}): Isobare e Isoterme 850 hPa\n"
+            f"Dati osservati METAR + Boe NDBC + Radiosondaggi TEMP (No Modelli) — {date_str} UTC",
+            fontsize=11.5, fontweight="bold", pad=12
+        )
+        plt.savefig(filename, bbox_inches="tight", dpi=150)
+        plt.close(fig)
+        print(f"Salvata mappa: {filename}")
+
+    render_synoptic_map(
+        projection=ccrs.LambertConformal(central_longitude=12.0, central_latitude=45.0),
+        extent=[-25, 45, 28, 68],
+        filename="analisi_europa_850hpa.png",
+        title_area="Europa",
+        is_polar=False
+    )
+
+    render_synoptic_map(
