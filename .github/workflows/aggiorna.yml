@@ -1,8 +1,9 @@
+yaml
 name: Aggiorna Mappa Meteo
 
 on:
   schedule:
-    - cron: '30 4,10,16,22 * * *'
+    - cron: '30 2,4,10,14,16,22 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +29,7 @@ jobs:
         run: |
           python genera_mappa.py
           python precipitazione_italia.py
+          python analisi_sinottica_reale.py
 
       - name: Salva immagini nel repository
         run: |
