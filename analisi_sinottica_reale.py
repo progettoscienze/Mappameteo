@@ -10,13 +10,11 @@ import cartopy.feature as cfeature
 from scipy.interpolate import LinearNDInterpolator
 from scipy.ndimage import gaussian_filter, minimum_filter, maximum_filter
 
-
 def get_latest_synoptic_time():
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     ref_time = now_utc - datetime.timedelta(hours=3)
     synop_hour = (ref_time.hour // 12) * 12
     return ref_time.replace(hour=synop_hour, minute=0, second=0, microsecond=0)
-
 
 def generate_maps(target_dt):
     date_str = target_dt.strftime("%Y-%m-%d %H:00")
@@ -25,7 +23,6 @@ def generate_maps(target_dt):
     win_start = target_dt - datetime.timedelta(minutes=45)
     win_end = target_dt + datetime.timedelta(minutes=45)
 
-    # 1. METAR globali
     print("1/3 - Scaricamento METAR...")
     metar_url = "https://" + "aviationweather.gov/data/cache/metars.cache.csv.gz"
     df_metar = pd.read_csv(metar_url, compression="gzip", skiprows=5, low_memory=False)
@@ -44,7 +41,6 @@ def generate_maps(target_dt):
     df_sfc_land = df_sfc_land[["station_id", "latitude", "longitude", "sea_level_pressure_mb"]]
     df_sfc_land.columns = ["id", "lat", "lon", "mslp"]
 
-    # 2. Boe marine NDBC
     print("2/3 - Scaricamento boe NDBC...")
     ndbc_url = "https://" + "www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt"
     try:
@@ -80,7 +76,6 @@ def generate_maps(target_dt):
 
     df_mslp = pd.concat([df_sfc_land, df_sfc_sea], ignore_index=True)
 
-    # 3. Radiosondaggi 850 hPa
     print("3/3 - Scaricamento radiosondaggi...")
     sts = target_dt.strftime("%Y-%m-%dT%H:%MZ")
     ets = (target_dt + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%MZ")
@@ -104,7 +99,6 @@ def generate_maps(target_dt):
         print("Dati insufficienti per il ciclo corrente.")
         return False
 
-    # 4. Interpolazione
     grid_lon = np.linspace(-180, 180, 361)
     grid_lat = np.linspace(12, 90, 79)
     LON, LAT = np.meshgrid(grid_lon, grid_lat)
@@ -127,7 +121,6 @@ def generate_maps(target_dt):
     mslp_grid = interpolate_to_grid(df_mslp["lon"].values, df_mslp["lat"].values, df_mslp["mslp"].values, sigma=2.0)
     t850_grid = interpolate_to_grid(df_850["lon"].values, df_850["lat"].values, df_850["tmpc"].values, sigma=2.6)
 
-    # 5. Plotting
     def render_synoptic_map(projection, extent, filename, title_area, is_polar=True):
         fig = plt.figure(figsize=(14, 13 if is_polar else 10), dpi=150)
         ax = plt.axes(projection=projection)
@@ -211,23 +204,7 @@ def generate_maps(target_dt):
         is_polar=False
     )
 
-    render_synoptic_map(render_synoptic_map(
-        projection=ccrs.LambertConformal(central_longitude=12.0, central_latitude=45.0),
-        extent=[-25, 45, 28, 68],
-        filename="analisi_europa_850hpa.png",
-        title_area="Europa",
-        is_polar=False
-    )
-
     render_synoptic_map(
         projection=ccrs.NorthPolarStereo(central_longitude=10.0),
         extent=[-180, 180, 20, 90],
-        filename="analisi_emisfero_nord_850hpa.png",
-        title_area="Emisfero Nord",
-        is_polar=True
-    )
-    return True
-
-target_dt = get_latest_synoptic_time()
-generate_maps(target_dt)
 
