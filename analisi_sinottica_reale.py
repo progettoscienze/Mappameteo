@@ -204,14 +204,4 @@ def generate_maps(target_dt):
         is_polar=False
     )
 
-    render_synoptic_map(
-        projection=ccrs.NorthPolarStereo(central_longitude=10.0),
-        extent=[-180, 180, 20, 90],
-filename="analisi_emisfero_nord_850hpa.png",
-        title_area="Emisfero Nord",
-        is_polar=True
-    )
-    return True
-
-target_dt = get_latest_synoptic_time()
-generate_maps(target_dt)
+    
