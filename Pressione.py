@@ -7,6 +7,10 @@ import requests
 TIMEOUT = 25
 HEADERS = {"User-Agent": "SynopticPressureMapper/1.3"}
 
+OGIMET_SYNOP_URL = "https://ogimet.com" + "/cgi-bin/getsynop"
+OGIMET_BUOY_URL = "https://ogimet.com" + "/cgi-bin/getbuoy"
+AWC_METAR_URL = "https://aviationweather.gov" + "/api/data/metar"
+
 
 def decode_wmo_slp(raw_report: str) -> float | None:
     """Estrae la pressione al livello del mare dal gruppo WMO 4PPPP."""
@@ -27,7 +31,6 @@ def decode_wmo_wind(raw_report: str) -> tuple[float | None, float | None]:
 
     for i, tok in enumerate(tokens):
         if re.fullmatch(r"[0-4/][0-7/][0-9/]{3}", tok) and tok[0] != "/":
-            # Il gruppo iRiXhVV precede subito Nddff; iW è l'ultima cifra
             if tok[1] in "01234":
                 in_ms = tok[1] in ("3", "4")
                 start_idx = i + 1
@@ -71,12 +74,7 @@ def fetch_ogimet_synop(
     label = "SHIP" if ship else "SYNOP"
     records = []
     try:
-                resp = requests.get(
-            "https://ogimet.com" + "/cgi-bin/getbuoy",
-            params=params,
-            headers=HEADERS,
-            timeout=TIMEOUT,
-        )
+        resp = requests.get(OGIMET_SYNOP_URL, params=params, headers=HEADERS, timeout=TIMEOUT)
         resp.raise_for_status()
         text = resp.text.strip()
         if not text or text.startswith("<"):
@@ -132,12 +130,7 @@ def fetch_ogimet_buoys(
     }
     records = []
     try:
-                resp = requests.get(
-            "https://ogimet.com" + "/cgi-bin/getbuoy",
-            params=params,
-            headers=HEADERS,
-            timeout=TIMEOUT,
-        )
+        resp = requests.get(OGIMET_BUOY_URL, params=params, headers=HEADERS, timeout=TIMEOUT)
         resp.raise_for_status()
         reader = csv.DictReader(io.StringIO(resp.text))
     except Exception as exc:
@@ -176,12 +169,7 @@ def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: fl
     }
     records = []
     try:
-                resp = requests.get(
-            "https://ogimet.com" + "/cgi-bin/getbuoy",
-            params=params,
-            headers=HEADERS,
-            timeout=TIMEOUT,
-        )
+        resp = requests.get(AWC_METAR_URL, params=params, headers=HEADERS, timeout=TIMEOUT)
         resp.raise_for_status()
         data = resp.json()
     except Exception as exc:
@@ -258,3 +246,4 @@ def collect_observations(region_cfg: dict) -> tuple[list[dict], dict[str, int]]:
             counts[rec["source"]] += 1
 
     return list(dedup.values()), counts
+
