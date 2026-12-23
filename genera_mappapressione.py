@@ -13,10 +13,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.interpolate import griddata
 from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
-import schedule
 
 from Pressione import collect_observations
-
 
 OUT_DIR = Path("web")
 OUT_DIR.mkdir(exist_ok=True)
@@ -237,7 +235,3 @@ def update_all() -> None:
 
 if __name__ == "__main__":
     update_all()
-    schedule.every(30).minutes.do(update_all)
-    while True:
-        schedule.run_pending()
-        time.sleep(15)
