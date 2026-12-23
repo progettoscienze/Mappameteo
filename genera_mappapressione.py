@@ -15,7 +15,8 @@ from scipy.interpolate import griddata
 from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
 import schedule
 
-from fetch_pressure import collect_observations
+from Pressione import collect_observations
+
 
 OUT_DIR = Path("web")
 OUT_DIR.mkdir(exist_ok=True)
