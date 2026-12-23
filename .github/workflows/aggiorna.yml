@@ -23,17 +23,20 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y libeccodes-dev libgeos-dev libproj-dev proj-data proj-bin
           pip install -r requirements.txt
+          pip install requests numpy scipy matplotlib cartopy schedule
 
       - name: Genera mappe
         run: |
           python genera_mappa.py
           python precipitazione_italia.py
           python analisi_sinottica_reale.py
+          python genera_mappapressione.py
 
       - name: Salva immagini nel repository
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add *.png
+          git add *.png web/
           git commit -m "Aggiornamento automatico mappe" || exit 0
           git push
+
