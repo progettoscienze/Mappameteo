@@ -5,19 +5,47 @@ import re
 import requests
 
 TIMEOUT = 25
-HEADERS = {"User-Agent": "SynopticPressureMapper/1.1"}
+HEADERS = {"User-Agent": "SynopticPressureMapper/1.3"}
 
 
 def decode_wmo_slp(raw_report: str) -> float | None:
-    """Estrae la pressione al livello del mare dal gruppo WMO 4PPPP (SYNOP, SHIP, BUOY)."""
+    """Estrae la pressione al livello del mare dal gruppo WMO 4PPPP."""
     for token in raw_report.split():
         if re.fullmatch(r"4\d{4}", token) and token != "4////":
             val = int(token[1:]) / 10.0
-            # Convenzione WMO: < 500 -> >= 1000.0 hPa (es. 0132 -> 1013.2)
             pressure = 1000.0 + val if val < 500.0 else 900.0 + val
             if 870.0 <= pressure <= 1085.0:
                 return pressure
     return None
+
+
+def decode_wmo_wind(raw_report: str) -> tuple[float | None, float | None]:
+    """Estrae direzione (gradi) e intensità (nodi) dal gruppo WMO Nddff."""
+    tokens = raw_report.split()
+    in_ms = False
+    start_idx = 0
+
+    for i, tok in enumerate(tokens):
+        if re.fullmatch(r"[0-4/][0-7/][0-9/]{3}", tok) and tok[0] != "/":
+            # Il gruppo iRiXhVV precede subito Nddff; iW è l'ultima cifra
+            if tok[1] in "01234":
+                in_ms = tok[1] in ("3", "4")
+                start_idx = i + 1
+                break
+
+    for j in range(start_idx, min(start_idx + 3, len(tokens))):
+        tok = tokens[j]
+        if re.fullmatch(r"[0-9/]\d{4}", tok):
+            dd = int(tok[1:3])
+            ff = int(tok[3:5])
+            if ff == 99 and j + 1 < len(tokens) and re.fullmatch(r"00\d{3}", tokens[j + 1]):
+                ff = int(tokens[j + 1][2:])
+            if dd == 0 and ff == 0:
+                return 0.0, 0.0
+            if 1 <= dd <= 36 and ff <= 180:
+                wspd = ff * 1.94384 if in_ms else float(ff)
+                return float(dd * 10), wspd
+    return None, None
 
 
 def fetch_ogimet_synop(
@@ -27,7 +55,7 @@ def fetch_ogimet_synop(
     lon_max: float,
     ship: bool = False,
 ) -> list[dict]:
-    """Scarica SYNOP terrestri oppure rapporti navali (ship=yes) da Ogimet."""
+    """Scarica SYNOP terrestri o rapporti navali (ship=yes) da Ogimet."""
     now = datetime.now(timezone.utc)
     params = {
         "begin": (now - timedelta(hours=3)).strftime("%Y%m%d%H%M"),
@@ -35,7 +63,7 @@ def fetch_ogimet_synop(
         "lat": f"[{lat_min},{lat_max}]",
         "lon": f"[{lon_min},{lon_max}]",
         "geo": "yes",
-        "format": "json",
+        "header": "yes",
     }
     if ship:
         params["ship"] = "yes"
@@ -50,27 +78,36 @@ def fetch_ogimet_synop(
             timeout=TIMEOUT,
         )
         resp.raise_for_status()
-        payload = resp.json()
+        text = resp.text.strip()
+        if not text or text.startswith("<"):
+            return records
     except Exception as exc:
         print(f"[{label}] Avviso download: {exc}")
         return records
 
-    items = payload if isinstance(payload, list) else payload.get("synops", payload.get("data", []))
-    for item in items:
-        if not isinstance(item, dict):
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("STATION"):
             continue
-        lat = item.get("latitude") if item.get("latitude") is not None else item.get("lat")
-        lon = item.get("longitude") if item.get("longitude") is not None else item.get("lon")
-        raw = item.get("report") or item.get("synop") or item.get("raw") or ""
-        if lat is None or lon is None or not raw:
+        parts = line.split(",")
+        if len(parts) < 9:
             continue
-        slp = decode_wmo_slp(str(raw))
+        try:
+            lat = float(parts[1])
+            lon = float(parts[2])
+            raw = ",".join(parts[8:])
+        except ValueError:
+            continue
+        slp = decode_wmo_slp(raw)
         if slp is not None:
+            wdir, wspd = decode_wmo_wind(raw)
             records.append(
                 {
-                    "lat": float(lat),
-                    "lon": float(lon),
+                    "lat": lat,
+                    "lon": lon,
                     "slp": slp,
+                    "wdir": wdir,
+                    "wspd": wspd,
                     "source": label,
                 }
             )
@@ -116,11 +153,14 @@ def fetch_ogimet_buoys(
             continue
         slp = decode_wmo_slp(raw)
         if slp is not None:
+            wdir, wspd = decode_wmo_wind(raw)
             records.append(
                 {
                     "lat": lat,
                     "lon": lon,
                     "slp": slp,
+                    "wdir": wdir,
+                    "wspd": wspd,
                     "source": "BUOY",
                 }
             )
@@ -137,7 +177,7 @@ def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: fl
     records = []
     try:
         resp = requests.get(
-            "https://aviationweather.gov/api/data/metar",
+            "https://aviationweather.gov",
             params=params,
             headers=HEADERS,
             timeout=TIMEOUT,
@@ -159,17 +199,32 @@ def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: fl
             continue
         try:
             p = float(slp)
-            if 870.0 <= p <= 1085.0:
-                records.append(
-                    {
-                        "lat": float(lat),
-                        "lon": float(lon),
-                        "slp": p,
-                        "source": "METAR",
-                    }
-                )
         except (TypeError, ValueError):
             continue
+        if not (870.0 <= p <= 1085.0):
+            continue
+
+        wdir = None
+        wspd = None
+        raw_dir = obs.get("wdir")
+        raw_spd = obs.get("wspd")
+        if raw_dir not in (None, "VRB") and raw_spd is not None:
+            try:
+                wdir = float(raw_dir)
+                wspd = float(raw_spd)
+            except (TypeError, ValueError):
+                wdir, wspd = None, None
+
+        records.append(
+            {
+                "lat": float(lat),
+                "lon": float(lon),
+                "slp": p,
+                "wdir": wdir,
+                "wspd": wspd,
+                "source": "METAR",
+            }
+        )
     return records
 
 
@@ -178,7 +233,6 @@ def collect_observations(region_cfg: dict) -> tuple[list[dict], dict[str, int]]:
     lat_min, lat_max = region_cfg["data_lat"]
     lon_min, lon_max = region_cfg["data_lon"]
 
-    # Ordine di priorità: SYNOP -> BUOY -> SHIP -> METAR
     combined: list[dict] = []
     combined.extend(fetch_ogimet_synop(lat_min, lat_max, lon_min, lon_max, ship=False))
     combined.extend(fetch_ogimet_buoys(lat_min, lat_max, lon_min, lon_max))
