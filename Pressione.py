@@ -71,8 +71,8 @@ def fetch_ogimet_synop(
     label = "SHIP" if ship else "SYNOP"
     records = []
     try:
-        resp = requests.get(
-            "https://ogimet.com",
+                resp = requests.get(
+            "https://ogimet.com" + "/cgi-bin/getbuoy",
             params=params,
             headers=HEADERS,
             timeout=TIMEOUT,
@@ -132,8 +132,8 @@ def fetch_ogimet_buoys(
     }
     records = []
     try:
-        resp = requests.get(
-            "https://ogimet.com",
+                resp = requests.get(
+            "https://ogimet.com" + "/cgi-bin/getbuoy",
             params=params,
             headers=HEADERS,
             timeout=TIMEOUT,
@@ -176,8 +176,8 @@ def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: fl
     }
     records = []
     try:
-        resp = requests.get(
-            "https://aviationweather.gov",
+                resp = requests.get(
+            "https://ogimet.com" + "/cgi-bin/getbuoy",
             params=params,
             headers=HEADERS,
             timeout=TIMEOUT,
