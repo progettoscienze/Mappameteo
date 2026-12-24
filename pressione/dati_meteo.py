@@ -255,7 +255,7 @@ def find_pressure_centers(glon, glat, field, cfg):
     local_min = (field == minimum_filter(field, size=win)) & (bg - field >= prom)
 
     centers = []
-    for label, mask, color, reverse in (
+        for label, mask, color, reverse in (
         ("A", local_max, "#b91c1c", True),
         ("B", local_min, "#1d4ed8", False),
     ):
