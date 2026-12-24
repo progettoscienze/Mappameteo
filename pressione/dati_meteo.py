@@ -26,6 +26,7 @@ OGIMET_SYNOP_URL = "https://ogimet.com" + "/cgi-bin/getsynop"
 OGIMET_BUOY_URL = "https://ogimet.com" + "/cgi-bin/getbuoy"
 AWC_METAR_URL = "https://aviationweather.gov" + "/api/data/metar"
 
+
 def decode_wmo_slp(raw_report: str) -> float | None:
     """Estrae la pressione al livello del mare dal gruppo WMO 4PPPP."""
     for token in raw_report.split():
@@ -35,6 +36,7 @@ def decode_wmo_slp(raw_report: str) -> float | None:
             if 870.0 <= pressure <= 1085.0:
                 return pressure
     return None
+
 
 def decode_wmo_wind(raw_report: str) -> tuple[float | None, float | None]:
     """Estrae direzione (gradi da Nord) e intensità (nodi) dal gruppo WMO Nddff."""
@@ -62,6 +64,7 @@ def decode_wmo_wind(raw_report: str) -> tuple[float | None, float | None]:
                 wspd = ff * 1.94384 if in_ms else float(ff)
                 return float(dd * 10), wspd
     return None, None
+
 
 def fetch_ogimet_synop(
     lat_min: float,
@@ -122,6 +125,7 @@ def fetch_ogimet_synop(
             )
     return records
 
+
 def fetch_ogimet_buoys(
     lat_min: float,
     lat_max: float,
@@ -167,6 +171,7 @@ def fetch_ogimet_buoys(
                 }
             )
     return records
+
 
 def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: float) -> list[dict]:
     params = {
@@ -221,6 +226,7 @@ def fetch_metar_tile(lat_min: float, lon_min: float, lat_max: float, lon_max: fl
         )
     return records
 
+
 def collect_observations(cfg: dict) -> tuple[list[dict], dict[str, int]]:
     lat_min, lat_max = cfg["data_lat"]
     lon_min, lon_max = cfg["data_lon"]
@@ -251,6 +257,7 @@ def collect_observations(cfg: dict) -> tuple[list[dict], dict[str, int]]:
 
     return list(dedup.values()), counts
 
+
 def build_projection(kind: str):
     if kind == "north_polar":
         return ccrs.NorthPolarStereo(central_longitude=0.0)
@@ -258,10 +265,12 @@ def build_projection(kind: str):
         return ccrs.LambertConformal(central_longitude=-12.0, central_latitude=50.0)
     return ccrs.PlateCarree()
 
+
 def set_circular_boundary(ax) -> None:
     theta = np.linspace(0, 2 * np.pi, 180)
     verts = np.vstack([np.sin(theta), np.cos(theta)]).T
     ax.set_boundary(mpath.Path(verts * 0.5 + 0.5), transform=ax.transAxes)
+
 
 def interpolate_pressure(obs: list[dict], cfg: dict):
     lons = np.array([o["lon"] for o in obs], dtype=float)
@@ -292,8 +301,9 @@ def interpolate_pressure(obs: list[dict], cfg: dict):
 
     return glon, glat, smooth
 
+
 def find_pressure_centers(glon, glat, field, cfg: dict):
     win = cfg["extrema_window"]
     extent_lon_min, extent_lon_max, extent_lat_min, extent_lat_max = cfg["extent"]
 
-    local_max = (field == maximum_filter(field, size=win)) & (
+
