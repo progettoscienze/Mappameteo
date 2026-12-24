@@ -255,7 +255,7 @@ def find_pressure_centers(glon, glat, field, cfg):
     local_min = (field == minimum_filter(field, size=win)) & (bg - field >= prom)
 
     centers = []
-        for label, mask, color, reverse in (
+    for label, mask, color, reverse in (
         ("A", local_max, "#b91c1c", True),
         ("B", local_min, "#1d4ed8", False),
     ):
@@ -272,7 +272,6 @@ def find_pressure_centers(glon, glat, field, cfg):
                 continue
             candidates.append((lon, lat, float(field[r, c])))
 
-        # Tiene prima i massimi più alti e i minimi più profondi
         candidates.sort(key=lambda item: item[2], reverse=reverse)
         kept = []
         for lon, lat, val in candidates:
