@@ -22,9 +22,9 @@ TIMEOUT = 25
 HEADERS = {"User-Agent": "SynopticPressureMapper/2.4"}
 OUT_DIR = Path(__file__).resolve().parent
 
-OGIMET_SYNOP_URL = "https://ogimet.com"
-OGIMET_BUOY_URL = "https://ogimet.com"
-AWC_METAR_URL = "https://aviationweather.gov"
+OGIMET_SYNOP_URL = "https://ogimet.com" + "/cgi-bin/getsynop"
+OGIMET_BUOY_URL = "https://ogimet.com" + "/cgi-bin/getbuoy"
+AWC_METAR_URL = "https://aviationweather.gov" + "/api/data/metar"
 
 
 def decode_wmo_slp(raw_report):
