@@ -24,14 +24,15 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libgeos-dev libproj-dev proj-data proj-bin
           pip install requests numpy scipy matplotlib cartopy
 
-      - name: Genera Emisfero Nord (0-90N)
-        run: python pressione/mappa_emisfero_nord.py
-
-      - name: Genera Europa e Atlantico
-        run: python pressione/mappa_europa_atlantico.py
-
-      - name: Genera Italia
-        run: python pressione/mappa_italia.py
+      - name: Controlla ed esegui script in pressione/
+        run: |
+          ls -la pressione
+          for f in pressione/*.py; do
+            if [ "$(basename "$f")" != "dati_meteo.py" ]; then
+              echo "=== Eseguo $f ==="
+              python "$f"
+            fi
+          done
 
       - name: Salva immagini generate
         run: |
@@ -40,6 +41,7 @@ jobs:
           git add pressione/
           git commit -m "Aggiornamento mappe pressione" || exit 0
           git push
+
 
 
 
