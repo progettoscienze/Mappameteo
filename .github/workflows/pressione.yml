@@ -1,0 +1,45 @@
+name: Mappe Pressione Indipendenti
+
+on:
+  schedule:
+    - cron: '15 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pressione:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Imposta Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa dipendenze
+        run: |
+          sudo apt-get update && sudo apt-get install -y libgeos-dev libproj-dev proj-data proj-bin
+          pip install requests numpy scipy matplotlib cartopy
+
+      - name: Genera Emisfero Nord (0-90N)
+        continue-on-error: true
+        run: python pressione/mappa_emisfero_nord.py
+
+      - name: Genera Europa e Atlantico
+        continue-on-error: true
+        run: python pressione/mappa_europa_atlantico.py
+
+      - name: Genera Italia
+        continue-on-error: true
+        run: python pressione/mappa_italia.py
+
+      - name: Salva immagini in pressione/
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add pressione/*.png
+          git commit -m "Aggiornamento mappe pressione" || exit 0
+          git push
