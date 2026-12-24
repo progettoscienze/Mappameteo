@@ -25,9 +25,11 @@ jobs:
           pip install requests numpy scipy matplotlib cartopy
 
       - name: Controlla ed esegui script in pressione/
+        env:
+          PYTHONPATH: pressione
         run: |
-          ls -la pressione
-          for f in pressione/*.py; do
+          find pressione -name "*.py" | sort
+          for f in $(find pressione -name "*.py" | sort); do
             if [ "$(basename "$f")" != "dati_meteo.py" ]; then
               echo "=== Eseguo $f ==="
               python "$f"
@@ -41,6 +43,7 @@ jobs:
           git add pressione/
           git commit -m "Aggiornamento mappe pressione" || exit 0
           git push
+
 
 
 
