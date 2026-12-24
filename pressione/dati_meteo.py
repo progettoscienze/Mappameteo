@@ -13,6 +13,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.path as mpath
 import matplotlib.pyplot as plt
+from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+from PIL import Image
+
+SITE_TEXT = "www.progettoscienze.com"
+LOGO_URL = "https://wp.com"
+
 import numpy as np
 import requests
 from scipy.interpolate import griddata
