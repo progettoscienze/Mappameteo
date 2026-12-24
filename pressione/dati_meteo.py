@@ -295,97 +295,177 @@ def thin_wind_stations(obs, cfg):
     return np.array(lons), np.array(lats), np.array(u_vals), np.array(v_vals)
 
 
+def load_site_logo():
+    try:
+        resp = requests.get(LOGO_URL, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        return Image.open(io.BytesIO(resp.content)).convert("RGBA")
+    except Exception as exc:
+        print(f"[LOGO] Avviso download: {exc}")
+        return None
+
+
+def isobar_color(level):
+    if level <= 1012:
+        return "#1d4ed8"
+    if level >= 1020:
+        return "#b91c1c"
+    return "#334155"
+
+
 def render_map(cfg):
     obs, counts = collect_observations(cfg)
     if len(obs) < 15:
         raise RuntimeError(f"Osservazioni insufficienti: {len(obs)}")
+
     glon, glat, mslp = interpolate_pressure(obs, cfg)
     centers = find_pressure_centers(glon, glat, mslp, cfg)
+
     proj = build_projection(cfg["projection"])
-    fig = plt.figure(figsize=(11, 9.5), dpi=160)
+    fig = plt.figure(figsize=(11, 9.5), dpi=160, facecolor="#ffffff")
     ax = fig.add_subplot(1, 1, 1, projection=proj)
+    ax.set_facecolor("#ffffff")
+
     if cfg["projection"] == "north_polar":
         ax.set_extent([-179.99, 179.99, 0, 90], crs=ccrs.PlateCarree())
         set_circular_boundary(ax)
     else:
         ax.set_extent(cfg["extent"], crs=ccrs.PlateCarree())
-    fill_levels = np.arange(960, 1052, 4)
-    cf = ax.contourf(
-        glon, glat, mslp, levels=fill_levels, cmap="RdYlBu_r",
-        alpha=0.35, extend="both", transform=ccrs.PlateCarree(), zorder=1,
-    )
-    ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f8fafc", alpha=0.55, zorder=0)
-    ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#e0f2fe", alpha=0.45, zorder=0)
-    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), linewidth=0.8, edgecolor="#1e293b", zorder=2)
-    ax.add_feature(cfeature.BORDERS.with_scale("50m"), linewidth=0.5, edgecolor="#475569", zorder=2)
+
+    ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#eceff3", zorder=0)
+    ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#ffffff", zorder=0)
+    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), linewidth=0.75, edgecolor="#64748b", zorder=1)
+    ax.add_feature(cfeature.BORDERS.with_scale("50m"), linewidth=0.45, edgecolor="#94a3b8", zorder=1)
+
     is_polar = cfg["projection"] == "north_polar"
     gl = ax.gridlines(
-        draw_labels=(not is_polar), linewidth=0.4, color="#64748b",
-        alpha=0.45, linestyle="--", zorder=2,
+        draw_labels=(not is_polar),
+        linewidth=0.35,
+        color="#cbd5e1",
+        linestyle="--",
+        zorder=1,
     )
     if not is_polar:
         gl.top_labels = False
         gl.right_labels = False
-    ax.scatter(
-        [o["lon"] for o in obs], [o["lat"] for o in obs],
-        s=2.0 if is_polar else 4.0, c="#0f172a", alpha=0.22,
-        transform=ccrs.PlateCarree(), zorder=2,
-    )
+        gl.xlabel_style = {"size": 8, "color": "#475569"}
+        gl.ylabel_style = {"size": 8, "color": "#475569"}
+
     p_step = cfg["isobar_step"]
     major_step = cfg["major_step"]
     p_min = int(np.floor(np.nanmin(mslp) / p_step) * p_step)
     p_max = int(np.ceil(np.nanmax(mslp) / p_step) * p_step)
     all_levels = np.arange(p_min, p_max + p_step, p_step)
-    major_levels = [lvl for lvl in all_levels if lvl % major_step == 0]
-    minor_levels = [lvl for lvl in all_levels if lvl % major_step != 0]
+    major_levels = [int(lvl) for lvl in all_levels if int(lvl) % major_step == 0]
+    minor_levels = [int(lvl) for lvl in all_levels if int(lvl) % major_step != 0]
+
     if minor_levels:
         ax.contour(
-            glon, glat, mslp, levels=minor_levels, colors="#334155",
-            linewidths=0.65, transform=ccrs.PlateCarree(), zorder=3,
+            glon,
+            glat,
+            mslp,
+            levels=minor_levels,
+            colors=[isobar_color(lvl) for lvl in minor_levels],
+            linewidths=0.75,
+            alpha=0.65,
+            transform=ccrs.PlateCarree(),
+            zorder=3,
         )
+
     major_cs = ax.contour(
-        glon, glat, mslp, levels=major_levels, colors="#0f172a",
-        linewidths=1.25, transform=ccrs.PlateCarree(), zorder=4,
+        glon,
+        glat,
+        mslp,
+        levels=major_levels,
+        colors=[isobar_color(lvl) for lvl in major_levels],
+        linewidths=1.45,
+        transform=ccrs.PlateCarree(),
+        zorder=4,
     )
-    ax.clabel(major_cs, fmt="%d", fontsize=8, inline=True, inline_spacing=4)
+    ax.clabel(major_cs, fmt="%d", fontsize=8.5, inline=True, inline_spacing=4)
+
     blon, blat, bu, bv = thin_wind_stations(obs, cfg)
     if len(blon) > 0:
         ax.barbs(
-            blon, blat, bu, bv, length=cfg["barb_length"], linewidth=0.65,
-            barbcolor="#0f172a", flagcolor="#0f172a",
+            blon,
+            blat,
+            bu,
+            bv,
+            length=cfg["barb_length"],
+            linewidth=0.7,
+            barbcolor="#111827",
+            flagcolor="#111827",
             sizes={"emptybarb": 0.08, "spacing": 0.16, "height": 0.45},
-            transform=ccrs.PlateCarree(), zorder=5,
+            transform=ccrs.PlateCarree(),
+            zorder=5,
         )
+
     for label, lon, lat, pressure, color in centers:
         ax.text(
-            lon, lat + cfg["label_lat_offset"], label, color=color,
-            fontsize=15, fontweight="bold", ha="center", va="center",
-            bbox={"boxstyle": "circle,pad=0.15", "facecolor": "white", "alpha": 0.88, "edgecolor": color, "linewidth": 1.0},
-            transform=ccrs.PlateCarree(), zorder=6,
+            lon,
+            lat + cfg["label_lat_offset"],
+            label,
+            color=color,
+            fontsize=15,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            bbox={"boxstyle": "circle,pad=0.16", "facecolor": "white", "alpha": 0.94, "edgecolor": color, "linewidth": 1.2},
+            transform=ccrs.PlateCarree(),
+            zorder=6,
         )
         ax.text(
-            lon, lat - cfg["label_val_offset"], f"{pressure:.0f} hPa", color=color,
-            fontsize=8.5, fontweight="bold", ha="center", va="center",
-            bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "alpha": 0.9, "edgecolor": "none"},
-            transform=ccrs.PlateCarree(), zorder=6,
+            lon,
+            lat - cfg["label_val_offset"],
+            f"{pressure:.0f} hPa",
+            color=color,
+            fontsize=8.5,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "alpha": 0.94, "edgecolor": "none"},
+            transform=ccrs.PlateCarree(),
+            zorder=6,
         )
-    cbar = fig.colorbar(cf, ax=ax, orientation="horizontal", pad=0.04, fraction=0.035, aspect=35)
-    cbar.set_label(
-        "Pressione al suolo (hPa) — Barbe vento in nodi (mezza = 5 kt, intera = 10 kt, bandierina = 50 kt)",
-        fontsize=8.5, color="#334155",
-    )
+
+    logo = load_site_logo()
+    if logo is not None:
+        imagebox = OffsetImage(logo, zoom=0.11)
+        ab = AnnotationBbox(
+            imagebox,
+            (0.97, 0.97),
+            xycoords="axes fraction",
+            box_alignment=(1.0, 1.0),
+            frameon=True,
+            bboxprops={"facecolor": "white", "edgecolor": "#cbd5e1", "alpha": 0.92, "pad": 2.5},
+            zorder=7,
+        )
+        ax.add_artist(ab)
+
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     subtitle = (
         f"Aggiornamento: {now_utc} | SYNOP: {counts['SYNOP']} · "
         f"METAR: {counts['METAR']} · Boe: {counts['BUOY']} · Navi: {counts['SHIP']}"
     )
-    ax.set_title(f"{cfg['title']}\n{subtitle}", fontsize=11.5, fontweight="bold", pad=12)
+    ax.set_title(f"{cfg['title']}\n{subtitle}", fontsize=11.5, fontweight="bold", pad=12, color="#0f172a")
+
+    fig.text(
+        0.5,
+        0.015,
+        f"Isobare: blu ≤ 1012 hPa · grigio 1014–1018 hPa · rosso ≥ 1020 hPa  |  Vento in nodi  |  {SITE_TEXT}",
+        ha="center",
+        va="bottom",
+        fontsize=8.5,
+        color="#334155",
+    )
+
     target = OUT_DIR / cfg["output"]
     tmp = OUT_DIR / f".{cfg['output']}.tmp.png"
-    fig.savefig(tmp, bbox_inches="tight")
+    fig.savefig(tmp, bbox_inches="tight", pad_inches=0.25, facecolor="#ffffff")
     plt.close(fig)
     os.replace(tmp, target)
     print(f"Salvata {target} | {counts} | {len(blon)} barbe | {len(centers)} centri H/L")
+
 
 
 
