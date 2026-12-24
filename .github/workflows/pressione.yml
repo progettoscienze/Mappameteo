@@ -26,20 +26,30 @@ jobs:
 
       - name: Genera Emisfero Nord (0-90N)
         continue-on-error: true
-        run: python pressione/mappa_emisfero_nord.py
+        run: |
+          FILE=$(find . -maxdepth 2 -iname "mappa_emisfero_nord.py" | head -n 1)
+          echo "Eseguo: $FILE"
+          python "$FILE"
 
       - name: Genera Europa e Atlantico
         continue-on-error: true
-        run: python pressione/mappa_europa_atlantico.py
+        run: |
+          FILE=$(find . -maxdepth 2 -iname "mappa_europa_atlantico.py" | head -n 1)
+          echo "Eseguo: $FILE"
+          python "$FILE"
 
       - name: Genera Italia
         continue-on-error: true
-        run: python pressione/mappa_italia.py
+        run: |
+          FILE=$(find . -maxdepth 2 -iname "mappa_italia.py" | head -n 1)
+          echo "Eseguo: $FILE"
+          python "$FILE"
 
-      - name: Salva immagini in pressione/
+      - name: Salva immagini generate
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add pressione/*.png
+          git add -A "*.png"
           git commit -m "Aggiornamento mappe pressione" || exit 0
           git push
+
