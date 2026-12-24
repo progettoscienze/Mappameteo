@@ -244,14 +244,23 @@ def interpolate_pressure(obs, cfg):
 
 
 def find_pressure_centers(glon, glat, field, cfg):
-    win = cfg["extrema_window"]
+    win = max(int(cfg["extrema_window"]), 21)
+    prom = max(float(cfg["min_prominence"]), 3.5)
+    min_dist = float(cfg.get("min_center_dist_deg", 10.0))
+    max_per_type = int(cfg.get("max_centers_per_type", 4))
     ex_lon_min, ex_lon_max, ex_lat_min, ex_lat_max = cfg["extent"]
-    bg = gaussian_filter(field, sigma=win * 0.6)
-    local_max = (field == maximum_filter(field, size=win)) & (field - bg >= cfg["min_prominence"])
-    local_min = (field == minimum_filter(field, size=win)) & (bg - field >= cfg["min_prominence"])
+
+    bg = gaussian_filter(field, sigma=win * 0.75)
+    local_max = (field == maximum_filter(field, size=win)) & (field - bg >= prom)
+    local_min = (field == minimum_filter(field, size=win)) & (bg - field >= prom)
+
     centers = []
-    for label, mask, color in (("H", local_max, "#b91c1c"), ("L", local_min, "#1d4ed8")):
+    for label, mask, color, reverse in (
+        ("A", local_max, "#b91c1c", True),
+        ("B", local_min, "#1d4ed8", False),
+    ):
         rows, cols = np.where(mask)
+        candidates = []
         for r, c in zip(rows, cols):
             lon = float(glon[r, c])
             lat = float(glat[r, c])
@@ -259,10 +268,22 @@ def find_pressure_centers(glon, glat, field, cfg):
                 continue
             if not (ex_lon_min <= lon <= ex_lon_max and ex_lat_min <= lat <= ex_lat_max):
                 continue
-            if lat > ex_lat_max - 1.5 or lat < ex_lat_min + 1.5:
+            if lat > ex_lat_max - 2.0 or lat < ex_lat_min + 2.0:
                 continue
-            centers.append((label, lon, lat, float(field[r, c]), color))
+            candidates.append((lon, lat, float(field[r, c])))
+
+        # Tiene prima i massimi più alti e i minimi più profondi
+        candidates.sort(key=lambda item: item[2], reverse=reverse)
+        kept = []
+        for lon, lat, val in candidates:
+            if any(np.hypot(lon - klon, lat - klat) < min_dist for klon, klat, _ in kept):
+                continue
+            kept.append((lon, lat, val))
+            centers.append((label, lon, lat, val, color))
+            if len(kept) >= max_per_type:
+                break
     return centers
+
 
 
 def thin_wind_stations(obs, cfg):
