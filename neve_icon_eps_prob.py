@@ -35,29 +35,46 @@ def find_eps_file(model, run_dt, var, fxx):
     r = requests.get(dir_url, timeout=15)
     if r.status_code != 200:
         return None
-    pattern = (
-        rf'href="({re.escape(model)}_[^_]+_regular-lat-lon_single-level_'
-        rf'{run_str}_{fxx:03d}_[^"]*{re.escape(var)}\.grib2\.bz2)"'
-    )
-    m = re.search(pattern, r.text)
-    if not m:
-        return None
-    return dir_url + m.group(1)
-
+    links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
+    candidates = [
+        name for name in links
+        if "regular-lat-lon" in name and run_str in name and f"_{fxx:03d}_" in name
+    ]
+    if not candidates:
+        candidates = [
+            name for name in links
+            if run_str in name and f"_{fxx:03d}_" in name and "icosahedral" not in name
+        ]
+    return dir_url + candidates[0] if candidates else None
 
 def find_latest_run(model, fxx=FXX):
-    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    for hours_back in range(2, 30):
-        t_try = now_utc - datetime.timedelta(hours=hours_back)
-        run_hour = (t_try.hour // 3) * 3
-        cand = t_try.replace(hour=run_hour, minute=0, second=0, microsecond=0)
+    found = []
+    sample = []
+    for hour in range(0, 24, 3):
+        hh = f"{hour:02d}"
+        dir_url = f"{BASE_DWD}/{model}/grib/{hh}/snow_gsp/"
         try:
-            url = find_eps_file(model, cand, "snow_gsp", fxx)
-            if url:
-                return cand
+            r = requests.get(dir_url, timeout=15)
+            if r.status_code != 200:
+                continue
         except Exception:
             continue
-    raise RuntimeError(f"Nessun run {model.upper()} regular-lat-lon +{fxx}h trovato su DWD.")
+        links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
+        if not sample and links:
+            sample = links[:3]
+        for name in links:
+            if "icosahedral" in name or f"_{fxx:03d}_" not in name:
+                continue
+            m_ts = re.search(r"_(\d{10})_", name)
+            if m_ts:
+                found.append(datetime.datetime.strptime(m_ts.group(1), "%Y%m%d%H"))
+    if found:
+        latest = max(found)
+        print(f"[{model}] Run scelto direttamente da DWD: {latest:%Y%m%d%H}")
+        return latest
+    print(f"[{model}] Esempi file in directory:", sample)
+    raise RuntimeError(f"Nessun run {model.upper()} +{fxx}h trovato su DWD.")
+
 
 def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
     url = find_eps_file(model, run_dt, var, fxx)
