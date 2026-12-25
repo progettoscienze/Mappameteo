@@ -200,6 +200,46 @@ def load_logo():
     )
     plt.close(fig)
     print("Salvata:", cfg["out"])
+CONFIGS = [
+    {
+        "model": "icon-d2-eps",
+        "label": "ICON-D2-EPS (~2,2 km)",
+        "area_title": "Nord Italia e Appennino settentrionale",
+        "extent": (6.2, 14.2, 43.3, 47.4),
+        "out": "mappa_prob_neve_icond2_nord_48h.png",
+        "cities": [
+            ("Torino", 7.69, 45.07),
+            ("Milano", 9.19, 45.46),
+            ("Genova", 8.93, 44.41),
+            ("Bologna", 11.34, 44.49),
+            ("Venezia", 12.33, 45.44),
+            ("Trento", 11.12, 46.07),
+            ("Bolzano", 11.35, 46.50),
+            ("Trieste", 13.78, 45.65),
+        ],
+    },
+    {
+        "model": "icon-eu-eps",
+        "label": "ICON-EU-EPS (~6,5 km)",
+        "area_title": "Centro-Sud Italia e Isole",
+        "extent": (8.0, 18.8, 36.5, 44.2),
+        "out": "mappa_prob_neve_iconeu_centrosud_48h.png",
+        "cities": [
+            ("Firenze", 11.25, 43.77),
+            ("Ancona", 13.52, 43.62),
+            ("Perugia", 12.39, 43.11),
+            ("L'Aquila", 13.40, 42.35),
+            ("Roma", 12.50, 41.90),
+            ("Campobasso", 14.67, 41.56),
+            ("Napoli", 14.27, 40.85),
+            ("Bari", 16.87, 41.12),
+            ("Potenza", 15.81, 40.64),
+            ("Catanzaro", 16.59, 38.91),
+            ("Palermo", 13.36, 38.12),
+            ("Cagliari", 9.12, 39.22),
+        ],
+    },
+]
 
 for cfg in CONFIGS:
     build_eps_panel(cfg)
