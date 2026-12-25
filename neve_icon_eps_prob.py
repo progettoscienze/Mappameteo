@@ -150,60 +150,60 @@ def _extract_clon_clat_from_any_bytes(raw_bytes, low_name, expected_n):
             return None
     return _extract_clon_clat_from_nc_bytes(raw_bytes, expected_n)
 
+def _find_first_grib_under(root_url, max_depth=4):
+    queue = [(root_url.rstrip("/"), 0)]
+    visited = set()
+    while queue:
+        cur, depth = queue.pop(0)
+        if cur in visited or depth > max_depth:
+            continue
+        visited.add(cur)
+        dirs, files = list_entries(f"{cur}/", HEADERS)
+        for f in sorted(files):
+            low = f.lower()
+            if low.endswith(".grib2") or low.endswith(".grib2.bz2"):
+                return f"{cur}/{f}"
+        for d in sorted(dirs, reverse=True)[:4]:
+            queue.append((f"{cur}/{d}", depth + 1))
+    return None
+
+def _load_coord_grib_values(url, expected_n):
+    r = requests.get(url, headers=HEADERS, timeout=60)
+    r.raise_for_status()
+    raw = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
+    fd, path = tempfile.mkstemp(suffix=".grib2", dir=TMP_DIR)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        vals, _ = _read_grib_values(path)
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    if vals.size != expected_n:
+        raise RuntimeError(f"Lunghezza coordinate ({vals.size}) diversa da {expected_n} in {url}")
+    # Se i valori sono in radianti (|max| <= 4), converte automaticamente in gradi
+    if float(np.max(np.abs(vals))) <= 4.0:
+        vals = np.rad2deg(vals).astype(np.float32)
+    return vals
+
 def _resolve_unstructured_coords(model, expected_n, uuid_hex):
     key = (model, expected_n)
     if key in GRID_CACHE:
         return GRID_CACHE[key]
 
-    host = "https://" + "opendata.dwd.de"
-    # 1. Percorsi diretti noti per le griglie ICON-D2 (0047_R19B07_L) e ICON-EU (0037_R03B07_N02)
-    direct_names = (
-        [
-            "icon_grid_0047_R19B07_L.nc.bz2",
-            "icon_grid_0047_R19B07_L.nc",
-            "icon_grid_0047_R19B07_L.tar.bz2",
-        ]
-        if "d2" in model
-        else [
-            "icon_grid_0037_R03B07_N02.nc.bz2",
-            "icon_grid_0037_R03B07_N02.nc",
-            "icon_grid_0037_R03B07_N02.tar.bz2",
-        ]
-    )
-    direct_bases = [
-        f"{host}/weather/lib/cdo",
-        f"{host}/weather/nwp/v1/g",
-        f"{host}/weather/nwp/v1/grids",
-        f"{host}/weather/nwp/v1/m/{model}/g",
-    ]
-    if uuid_hex:
-        direct_bases.insert(0, f"{host}/weather/nwp/v1/g/{uuid_hex}")
+    p_root = f"{BASE_DWD}/v1/m/{model}/p"
+    clon_url = _find_first_grib_under(f"{p_root}/CLON")
+    clat_url = _find_first_grib_under(f"{p_root}/CLAT")
+    if not clon_url or not clat_url:
+        raise RuntimeError(f"CLON/CLAT non trovati sotto {p_root}/ (clon={clon_url}, clat={clat_url})")
 
-    for base in direct_bases:
-        for fname in direct_names:
-            url = f"{base}/{fname}"
-            try:
-                r = requests.get(url, headers=HEADERS, timeout=45)
-                if r.status_code == 200:
-                    res = _extract_clon_clat_from_any_bytes(r.content, fname.lower(), expected_n)
-                    if isinstance(res, tuple):
-                        GRID_CACHE[key] = res
-                        print(f"[{model}] Griglia trovata: {url} ({expected_n} punti)")
-                        return res
-            except Exception:
-                continue
+    clon = _load_coord_grib_values(clon_url, expected_n)
+    clat = _load_coord_grib_values(clat_url, expected_n)
+    clon = ((clon + 180.0) % 360.0) - 180.0
 
-    # 2. Scansione dell'indice /weather/nwp/v1/ per trovare dove DWD pubblica le griglie o CLON/CLAT
-    v1_dirs, v1_files = list_entries(f"{host}/weather/nwp/v1/", HEADERS)
-    m_dirs, m_files = list_entries(f"{host}/weather/nwp/v1/m/{model}/", HEADERS)
-    p_dirs, _ = list_entries(f"{host}/weather/nwp/v1/m/{model}/p/", HEADERS)
-    coord_params = [p for p in p_dirs if any(k in p.upper() for k in ("LON", "LAT", "GRID", "HHL"))]
-    print(f"[{model}] v1 dirs={v1_dirs} files={v1_files[:5]}")
-    print(f"[{model}] model dirs={m_dirs} files={m_files[:5]} coord_params={coord_params}")
-
-    raise RuntimeError(
-        f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex})"
-    )
+    GRID_CACHE[key] = (clon, clat)
+    print(f"[{model}] Coordinate caricate da CLON/CLAT ({expected_n} punti)")
+    return GRID_CACHE[key]
 
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     from scipy.interpolate import griddata
