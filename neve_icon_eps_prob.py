@@ -53,30 +53,37 @@ RESOLVED_BASE = {}
 def resolve_model_grib_url(model):
     if model in RESOLVED_BASE:
         return RESOLVED_BASE[model]
-    root = requests.get(f"{BASE_DWD}/", headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-    root.raise_for_status()
-    dirs = [d.rstrip("/") for d in re.findall(r'href="([^"/]+/)"', root.text) if not d.startswith(".")]
-    print(f"[{model}] Cartelle reali in /weather/nwp/:", dirs)
-
+    headers = {"User-Agent": "Mozilla/5.0"}
+    roots = [f"{BASE_DWD}/v1", BASE_DWD]
     tag = "d2" if "d2" in model else "eu"
-    ranked = [
-        d for d in dirs if tag in d.lower() and "eps" in d.lower()
-    ] + [
-        d for d in dirs if tag in d.lower() and "eps" not in d.lower()
-    ]
 
-    for d in ranked:
-        for sub in (f"{BASE_DWD}/{d}/grib", f"{BASE_DWD}/{d}"):
-            try:
-                r = requests.get(sub + "/", headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-                if r.status_code == 200 and ('href="00/' in r.text or 'href="03/' in r.text):
-                    print(f"[{model}] Trovato percorso valido: {sub}")
-                    RESOLVED_BASE[model] = sub
-                    return sub
-            except Exception:
-                continue
+    for base in roots:
+        r = requests.get(f"{base}/", headers=headers, timeout=15)
+        if r.status_code != 200:
+            continue
+        dirs = [
+            d.rstrip("/")
+            for d in re.findall(r'href="([^"/]+/)"', r.text)
+            if not d.startswith(".")
+        ]
+        print(f"[{model}] Cartelle in {base}/:", dirs)
+        ranked = [
+            d for d in dirs if tag in d.lower() and "eps" in d.lower()
+        ] + [
+            d for d in dirs if tag in d.lower() and "eps" not in d.lower()
+        ]
+        for d in ranked:
+            for sub in (f"{base}/{d}/grib", f"{base}/{d}"):
+                try:
+                    rs = requests.get(f"{sub}/", headers=headers, timeout=12)
+                    if rs.status_code == 200 and ('href="00/' in rs.text or 'href="03/' in rs.text):
+                        print(f"[{model}] Trovato percorso valido: {sub}")
+                        RESOLVED_BASE[model] = sub
+                        return sub
+                except Exception:
+                    continue
 
-    raise RuntimeError(f"Nessuna cartella compatibile trovata per {model} tra: {dirs}")
+    raise RuntimeError(f"Nessuna cartella compatibile trovata per {model} sotto /weather/nwp/v1/")
 
     for url in candidates:
         try:
