@@ -54,7 +54,7 @@ def resolve_model_grib_url(model):
     if model in RESOLVED_BASE:
         return RESOLVED_BASE[model]
     headers = {"User-Agent": "Mozilla/5.0"}
-    roots = [f"{BASE_DWD}/v1", BASE_DWD]
+    roots = [f"{BASE_DWD}/v1/m", f"{BASE_DWD}/v1", BASE_DWD]
     tag = "d2" if "d2" in model else "eu"
 
     for base in roots:
