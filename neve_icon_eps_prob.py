@@ -53,26 +53,30 @@ RESOLVED_BASE = {}
 def resolve_model_grib_url(model):
     if model in RESOLVED_BASE:
         return RESOLVED_BASE[model]
-    candidates = [
-        f"{BASE_DWD}/{model}/grib",
-        f"{BASE_DWD}/{model}/eps/grib",
-    ]
-    for url in candidates:
-        try:
-            r = requests.get(
-                url + "/",
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=15,
-            )
-            print(f"[{model}] Check {url}/ -> HTTP {r.status_code}")
-            if r.status_code == 200 and ('href="00/' in r.text or 'href="03/' in r.text):
-                RESOLVED_BASE[model] = url
-                return url
-        except Exception as exc:
-            print(f"[{model}] Errore rete {url}/: {exc}")
     root = requests.get(f"{BASE_DWD}/", headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-    print(f"[{model}] Root HTTP {root.status_code}: {root.text[:250]!r}")
-    raise RuntimeError(f"Percorso grib non trovato per {model}.")
+    root.raise_for_status()
+    dirs = [d.rstrip("/") for d in re.findall(r'href="([^"/]+/)"', root.text) if not d.startswith(".")]
+    print(f"[{model}] Cartelle reali in /weather/nwp/:", dirs)
+
+    tag = "d2" if "d2" in model else "eu"
+    ranked = [
+        d for d in dirs if tag in d.lower() and "eps" in d.lower()
+    ] + [
+        d for d in dirs if tag in d.lower() and "eps" not in d.lower()
+    ]
+
+    for d in ranked:
+        for sub in (f"{BASE_DWD}/{d}/grib", f"{BASE_DWD}/{d}"):
+            try:
+                r = requests.get(sub + "/", headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+                if r.status_code == 200 and ('href="00/' in r.text or 'href="03/' in r.text):
+                    print(f"[{model}] Trovato percorso valido: {sub}")
+                    RESOLVED_BASE[model] = sub
+                    return sub
+            except Exception:
+                continue
+
+    raise RuntimeError(f"Nessuna cartella compatibile trovata per {model} tra: {dirs}")
 
     for url in candidates:
         try:
