@@ -42,8 +42,9 @@ def list_entries(url, headers):
     files = [h for h in hrefs if not h.endswith("/")]
     return dirs, files
 
-def collect_bz2_under(root_url, headers, max_depth=4):
+def collect_grib_under(root_url, headers, max_depth=5):
     urls = []
+    sample_files = []
     queue = [(root_url.rstrip("/"), 0)]
     visited = set()
     while queue:
@@ -52,8 +53,11 @@ def collect_bz2_under(root_url, headers, max_depth=4):
             continue
         visited.add(cur)
         dirs, files = list_entries(f"{cur}/", headers)
+        if not sample_files and files:
+            sample_files = [f"{cur}/{f}" for f in files[:4]]
         for name in files:
-            if name.endswith(".bz2") and "icosahedral" not in name.lower():
+            low = name.lower()
+            if (".grib" in low or low.endswith(".bz2") or low.endswith(".gz")) and "icosahedral" not in low:
                 urls.append(f"{cur}/{name}")
         ranked = sorted(
             [d for d in dirs if "icosahedral" not in d.lower()],
@@ -61,33 +65,35 @@ def collect_bz2_under(root_url, headers, max_depth=4):
         )
         for d in ranked[:12]:
             queue.append((f"{cur}/{d}", depth + 1))
-    return urls
+    return urls, sample_files
 
 def find_latest_run(model, fxx=FXX):
     headers = {"User-Agent": "Mozilla/5.0"}
     p_root = f"{BASE_DWD}/v1/m/{model}/p"
     params, _ = list_entries(f"{p_root}/", headers)
-    print(f"[{model}] Parametri in {p_root}/ ({len(params)}):", [p for p in params if "snow" in p.lower() or p.lower() in ("t_2m", "tot_prec")][:20])
-
-    snow_dir = next((p for p in params if p.lower() == "snow_gsp"), None)
+    param_map = {p.lower(): p for p in params}
+    snow_dir = param_map.get("snow_gsp")
     if not snow_dir:
-        raise RuntimeError(f"Parametro snow_gsp assente in {p_root}/ (primi 25: {params[:25]})")
+        raise RuntimeError(f"Parametro SNOW_GSP assente in {p_root}/ (primi 25: {params[:25]})")
 
-    bz2_urls = collect_bz2_under(f"{p_root}/{snow_dir}", headers, max_depth=4)
+    grib_urls, sample_files = collect_grib_under(f"{p_root}/{snow_dir}", headers, max_depth=5)
     runs = []
-    for u in bz2_urls:
+    for u in grib_urls:
         fname = u.rsplit("/", 1)[-1]
-        if f"_{fxx:03d}_" not in fname and f"+{fxx:03d}" not in fname:
+        if f"_{fxx:03d}_" not in fname and f"+{fxx:03d}" not in fname and f"_{fxx:02d}_" not in fname:
             continue
         m_ts = re.search(r"(\d{10})", u)
         if m_ts:
             runs.append(m_ts.group(1))
 
     if not runs:
-        raise RuntimeError(f"Nessun file +{fxx}h trovato sotto {p_root}/{snow_dir}/ (esempi: {[u.rsplit('/', 1)[-1] for u in bz2_urls[:3]]})")
+        print(f"[{model}] Primi file visti sotto {snow_dir}:", sample_files)
+        raise RuntimeError(
+            f"Nessun file +{fxx}h trovato sotto {p_root}/{snow_dir}/ (trovati {len(grib_urls)} file GRIB)"
+        )
 
     latest_str = max(runs)
-    FILE_INDEX[(model, latest_str)] = p_root
+    FILE_INDEX[(model, latest_str)] = (p_root, param_map)
     latest_dt = datetime.datetime.strptime(latest_str, "%Y%m%d%H")
     print(f"[{model}] Run scelto da DWD: {latest_str}")
     return latest_dt
@@ -95,11 +101,16 @@ def find_latest_run(model, fxx=FXX):
 def find_eps_file(model, run_dt, var, fxx):
     headers = {"User-Agent": "Mozilla/5.0"}
     run_str = run_dt.strftime("%Y%m%d%H")
-    p_root = FILE_INDEX.get((model, run_str), f"{BASE_DWD}/v1/m/{model}/p")
-    bz2_urls = collect_bz2_under(f"{p_root}/{var}", headers, max_depth=4)
+    p_root, param_map = FILE_INDEX.get((model, run_str), (f"{BASE_DWD}/v1/m/{model}/p", {}))
+    real_var = param_map.get(var.lower(), var.upper())
+    grib_urls, _ = collect_grib_under(f"{p_root}/{real_var}", headers, max_depth=5)
     matches = [
-        u for u in bz2_urls
-        if run_str in u and (f"_{fxx:03d}_" in u.rsplit("/", 1)[-1] or f"+{fxx:03d}" in u.rsplit("/", 1)[-1])
+        u for u in grib_urls
+        if run_str in u and (
+            f"_{fxx:03d}_" in u.rsplit("/", 1)[-1]
+            or f"+{fxx:03d}" in u.rsplit("/", 1)[-1]
+            or f"_{fxx:02d}_" in u.rsplit("/", 1)[-1]
+        )
     ]
     if not matches:
         return None
