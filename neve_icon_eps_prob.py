@@ -69,7 +69,9 @@ def find_latest_run(model, fxx=FXX):
 
     raise RuntimeError(f"Nessun run {model.upper()} con {step_file} trovato in {r_root}/")
 
-def _extract_points_from_grib(path):
+GRID_CACHE = {}
+
+def _read_grib_values(path):
     import eccodes
     with open(path, "rb") as f:
         gid = eccodes.codes_grib_new_from_file(f)
@@ -77,16 +79,85 @@ def _extract_points_from_grib(path):
             raise RuntimeError(f"Messaggio GRIB vuoto in {path}")
         try:
             vals = eccodes.codes_get_values(gid).astype(np.float32)
-            lats = eccodes.codes_get_array(gid, "latitudes").astype(np.float32)
-            lons = eccodes.codes_get_array(gid, "longitudes").astype(np.float32)
+            try:
+                uuid_hex = eccodes.codes_get_string(gid, "uuidOfHGrid")
+            except Exception:
+                uuid_hex = ""
         finally:
             eccodes.codes_release(gid)
-    lons = ((lons + 180.0) % 360.0) - 180.0
     vals = np.where((vals > 1e19) | np.isnan(vals), 0.0, vals)
-    return lons, lats, vals
+    return vals, uuid_hex
+
+def _try_load_coords_from_url(url, expected_n):
+    r = requests.get(url, headers=HEADERS, timeout=60)
+    if r.status_code != 200:
+        return None
+    raw = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
+    fd, path = tempfile.mkstemp(suffix=".nc", dir=TMP_DIR)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        if url.lower().endswith(".grib2") or url.lower().endswith(".grib2.bz2"):
+            arr, _ = _read_grib_values(path)
+            return arr if arr.size == expected_n else None
+        ds = xr.open_dataset(path)
+        clon = np.rad2deg(ds["clon"].values).astype(np.float32)
+        clat = np.rad2deg(ds["clat"].values).astype(np.float32)
+        ds.close()
+        if clon.size == expected_n and clat.size == expected_n:
+            return ((clon + 180.0) % 360.0) - 180.0, clat
+    except Exception:
+        return None
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    return None
+
+def _resolve_unstructured_coords(model, expected_n, uuid_hex):
+    key = (model, expected_n)
+    if key in GRID_CACHE:
+        return GRID_CACHE[key]
+
+    # 1. Prova i parametri CLON / CLAT direttamente dentro v1/m/<modello>/p/
+    p_root = f"{BASE_DWD}/v1/m/{model}/p"
+    clon_arr = clat_arr = None
+    for pname, is_lon in (("CLON", True), ("CLAT", False)):
+        r_dirs, _ = list_entries(f"{p_root}/{pname}/r/", HEADERS)
+        for rd in sorted(r_dirs, reverse=True)[:3]:
+            _, files = list_entries(f"{p_root}/{pname}/r/{rd}/s/", HEADERS)
+            gfiles = [x for x in files if x.endswith(".grib2") or x.endswith(".bz2")]
+            if not gfiles:
+                continue
+            cand = _try_load_coords_from_url(f"{p_root}/{pname}/r/{rd}/s/{gfiles[0]}", expected_n)
+            if cand is not None and not isinstance(cand, tuple):
+                if is_lon:
+                    clon_arr = ((cand + 180.0) % 360.0) - 180.0
+                else:
+                    clat_arr = cand
+                break
+    if clon_arr is not None and clat_arr is not None:
+        GRID_CACHE[key] = (clon_arr, clat_arr)
+        print(f"[{model}] Coordinate caricate da CLON/CLAT ({expected_n} punti)")
+        return GRID_CACHE[key]
+
+    # 2. Fallback: file griglia ufficiale DWD in /weather/lib/cdo/
+    cdo_url = "https://" + "opendata.dwd.de" + "/weather/lib/cdo/"
+    _, cdo_files = list_entries(cdo_url, HEADERS)
+    tag = "R19B07" if "d2" in model else "R03B07"
+    ranked = [f for f in cdo_files if tag in f and "icon_grid_" in f and f.endswith(".nc.bz2")]
+    ranked += [f for f in cdo_files if f not in ranked and "icon_grid_" in f and f.endswith(".nc.bz2")]
+    for fname in ranked[:12]:
+        res = _try_load_coords_from_url(cdo_url + fname, expected_n)
+        if isinstance(res, tuple):
+            GRID_CACHE[key] = res
+            print(f"[{model}] Griglia trovata: {fname} ({expected_n} punti, uuid={uuid_hex})")
+            return res
+
+    raise RuntimeError(f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex})")
 
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     from scipy.interpolate import griddata
+    model = "icon-d2-eps" if "icon-d2-eps" in url else "icon-eu-eps"
     r = requests.get(url, headers=HEADERS, timeout=45)
     r.raise_for_status()
     raw_grib = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
@@ -94,11 +165,12 @@ def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_grib)
-        lons_pt, lats_pt, vals_pt = _extract_points_from_grib(path)
+        vals_pt, uuid_hex = _read_grib_values(path)
     finally:
         if os.path.exists(path):
             os.remove(path)
 
+    lons_pt, lats_pt = _resolve_unstructured_coords(model, vals_pt.size, uuid_hex)
     mask = (
         (lons_pt >= lon_min - 0.35)
         & (lons_pt <= lon_max + 0.35)
@@ -117,6 +189,7 @@ def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
         method="nearest",
     ).astype(np.float32)
     return glon_1d, glat_1d, grid_vals
+
 
 def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
     run_key = run_dt.strftime("%Y%m%d%H")
