@@ -18,37 +18,15 @@ from matplotlib.offsetbox import OffsetImage, AnnotationBbox
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 
-SITE_URL = "https://progettoscienze.com"
+SITE_URL = "https://www.progettoscienze.com"
 LOGO_URL = (
     "https://wp.com"
     "/wp-content/uploads/2020/08/cropped-progettoscienze-1.png?fit=500%2C500&ssl=1"
 )
-BASE_DWD = "https://opendata." + "dwd.de/weather/nwp"
+BASE_DWD = "https://" + "opendata.dwd.de" + "/weather/nwp"
 TMP_DIR = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
 FXX = 48
 THRESHOLDS_CM = [2, 5, 10]
-
-def find_eps_file(model, run_dt, var, fxx):
-    run_str = run_dt.strftime("%Y%m%d%H")
-    hh = run_dt.strftime("%H")
-    dir_url = f"{BASE_DWD}/{model}/grib/{hh}/{var}/"
-    r = requests.get(dir_url, timeout=15)
-    if r.status_code != 200:
-        return None
-    links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
-    candidates = [
-        name for name in links
-        if "regular-lat-lon" in name and run_str in name and f"_{fxx:03d}_" in name
-    ]
-    if not candidates:
-        candidates = [
-            name for name in links
-            if run_str in name and f"_{fxx:03d}_" in name and "icosahedral" not in name
-        ]
-    return dir_url + candidates[0] if candidates else None
-
-BASE_DWD = "https://" + "opendata.dwd.de" + "/weather/nwp"
-RESOLVED_BASE = {}
 
 FILE_INDEX = {}
 
@@ -70,7 +48,6 @@ def find_latest_run(model, fxx=FXX):
     top_dirs, _ = list_entries(f"{model_root}/", headers)
     print(f"[{model}] Sottocartelle in {model_root}/:", top_dirs[:25])
 
-    # Raccoglie le cartelle foglia che contengono le variabili (es. snow_gsp, snow_con, t_2m)
     var_parents = []
     queue = [(model_root, 0)]
     visited = set()
@@ -83,7 +60,6 @@ def find_latest_run(model, fxx=FXX):
         if "snow_gsp" in dirs:
             var_parents.append(cur)
             continue
-        # Se ci sono timestamp YYYYMMDDHH o ore 00..21, tiene prima i più recenti
         ranked = sorted(
             [d for d in dirs if "icosahedral" not in d.lower()],
             reverse=True,
@@ -137,57 +113,10 @@ def find_eps_file(model, run_dt, var, fxx):
             return f"{var_dir}/{chosen}"
     return None
 
-def find_eps_file(model, run_dt, var, fxx):
-    grib_base = resolve_model_grib_url(model)
-    run_str = run_dt.strftime("%Y%m%d%H")
-    hh = run_dt.strftime("%H")
-    dir_url = f"{grib_base}/{hh}/{var}/"
-    r = requests.get(dir_url, timeout=15)
-    if r.status_code != 200:
-        return None
-    links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
-    candidates = [
-        name for name in links
-        if "regular-lat-lon" in name and run_str in name and f"_{fxx:03d}_" in name
-    ]
-    if not candidates:
-        candidates = [
-            name for name in links
-            if run_str in name and f"_{fxx:03d}_" in name and "icosahedral" not in name
-        ]
-    return dir_url + candidates[0] if candidates else None
-
-def find_latest_run(model, fxx=FXX):
-    grib_base = resolve_model_grib_url(model)
-    found = []
-    sample = []
-    for hour in range(0, 24, 3):
-        hh = f"{hour:02d}"
-        dir_url = f"{grib_base}/{hh}/snow_gsp/"
-        try:
-            r = requests.get(dir_url, timeout=15)
-            if r.status_code != 200:
-                continue
-        except Exception:
-            continue
-        links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
-        if not sample and links:
-            sample = links[:3]
-        for name in links:
-            if "icosahedral" in name or f"_{fxx:03d}_" not in name:
-                continue
-            m_ts = re.search(r"_(\d{10})_", name)
-            if m_ts:
-                found.append(datetime.datetime.strptime(m_ts.group(1), "%Y%m%d%H"))
-    if found:
-        latest = max(found)
-        print(f"[{model}] Run scelto da {grib_base}: {latest:%Y%m%d%H}")
-        return latest
-    ri = requests.get(f"{grib_base}/00/", timeout=15)
-    vars_avail = re.findall(r'href="([^"/]+/)"', ri.text)
-    print(f"[{model}] Variabili disponibili in {grib_base}/00/:", vars_avail[:45])
-    print(f"[{model}] Esempi file in directory:", sample)
-    raise RuntimeError(f"Nessun run {model.upper()} +{fxx}h trovato in {grib_base}.")
+def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
+    url = find_eps_file(model, run_dt, var, fxx)
+    if not url:
+        raise RuntimeError(f"File mancante: {model} {var} +{fxx}h ({run_dt:%Y%m%d%H})")
     print("Scarico:", url)
     r = requests.get(url, timeout=120)
     r.raise_for_status()
@@ -341,47 +270,3 @@ def build_eps_panel(cfg):
         ax.set_title(f"Probabilità ≥ {thr} cm in {FXX}h", fontsize=11, fontweight="bold", pad=6)
 
     if SITE_LOGO is not None:
-        box = OffsetImage(SITE_LOGO, zoom=0.075)
-        ab = AnnotationBbox(
-            box,
-            (0.985, 0.98),
-            xycoords="axes fraction",
-            box_alignment=(1.0, 1.0),
-            frameon=True,
-            bboxprops={"facecolor": "white", "edgecolor": "#cbd5e1", "alpha": 0.92, "pad": 2.0},
-            zorder=10,
-        )
-        axes[-1].add_artist(ab)
-
-    cbar = fig.colorbar(
-        last_cf, ax=axes, orientation="horizontal",
-        fraction=0.045, pad=0.06, aspect=48, shrink=0.72,
-    )
-    cbar.set_ticks(PROB_LEVELS)
-    cbar.set_label(
-        f"Probabilità ensemble (% su {n_members} membri, SLR dinamico membro per membro)",
-        fontsize=9.8, fontweight="bold",
-    )
-
-    fig.suptitle(
-        f"https://progettoscienze.com  |  {cfg['area_title']}: Probabilità neve (+{FXX}h)\n"
-        f"Ensemble {cfg['label']} - Run: {run_str} UTC  →  Valida fino a: {valid_str} UTC",
-        fontsize=12, fontweight="bold", y=0.98,
-    )
-    fig.text(
-        0.99, 0.01,
-        "© https://progettoscienze.com",
-        fontsize=9.0, fontweight="bold", color="#111111",
-        ha="right", va="bottom",
-    )
-    fig.savefig(
-        cfg["out"],
-        bbox_inches="tight",
-        facecolor="#ffffff",
-        pil_kwargs={"compress_level": 6},
-    )
-    plt.close(fig)
-    print("Salvata:", cfg["out"])
-
-for cfg in CONFIGS:
-    build_eps_panel(cfg)
