@@ -36,26 +36,39 @@ jobs:
           FXX = 48
           IS_MANUAL = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
-          def latest_available(model):
-              now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-              for hours_back in range(2, 30):
-                  t_try = now_utc - datetime.timedelta(hours=hours_back)
-                  run_hour = (t_try.hour // 3) * 3
-                  cand = t_try.replace(hour=run_hour, minute=0, second=0, microsecond=0)
-                  run_str = cand.strftime("%Y%m%d%H")
-                  hh = cand.strftime("%H")
-                  dir_url = f"https://dwd.de{model}/grib/{hh}/snow_gsp/"
+                    def latest_available(model):
+              step_file = f"PT{FXX:03d}H00M.grib2"
+              r_root = f"https://dwd.de{model}/p/SNOW_GSP/r/"
+              try:
+                  with urllib.request.urlopen(r_root, timeout=12) as resp:
+                      html = resp.read().decode("utf-8", errors="ignore")
+              except Exception:
+                  return None
+              run_dirs = sorted(
+                  set(re.findall(r'href="(\d{4}-\d{2}-\d{2}T\d{2}[^"/]*)/"', html)),
+                  reverse=True,
+              )
+              for run_dir in run_dirs[:8]:
+                  e_url = f"{r_root}{run_dir}/e/"
                   try:
-                      with urllib.request.urlopen(dir_url, timeout=10) as resp:
-                          html = resp.read().decode("utf-8", errors="ignore")
-                      pat = rf"{re.escape(model)}_[^_]+_regular-lat-lon_single-level_{run_str}_{FXX:03d}_[^\"]*snow_gsp\.grib2\.bz2"
-
-                      if re.search(pat, html):
-                          return run_str
+                      with urllib.request.urlopen(e_url, timeout=10) as resp:
+                          e_html = resp.read().decode("utf-8", errors="ignore")
+                  except Exception:
+                      continue
+                  members = [
+                      m for m in re.findall(r'href="([^"/]+)/"', e_html)
+                      if not m.startswith(".")
+                  ]
+                  if not members:
+                      continue
+                  req = urllib.request.Request(f"{e_url}{members[0]}/s/{step_file}", method="HEAD")
+                  try:
+                      with urllib.request.urlopen(req, timeout=8) as rhead:
+                          if rhead.status == 200:
+                              return urllib.parse.unquote(run_dir)[:13]
                   except Exception:
                       continue
               return None
-
           prev = {}
           if os.path.exists(STATE_FILE):
               with open(STATE_FILE, "r", encoding="utf-8") as f:
