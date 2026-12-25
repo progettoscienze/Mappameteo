@@ -71,27 +71,20 @@ jobs:
           print("Disponibili:", curr)
           print("Esegui generazione:", changed)
 
-      - name: Configura Miniforge (Python + eccodes + cfgrib + Cartopy)
+      - name: Configura Miniforge
         if: steps.check_run.outputs.changed == 'true'
         uses: conda-incubator/setup-miniconda@v3
         with:
           auto-update-conda: false
           python-version: "3.11"
-          channels: conda-forge
-          channel-priority: strict
-          use-only-tar-bz2: false
-          mamba-version: "*"
-          environment-file: ""
           activate-environment: meteo-eps
-          conda-packages: >
-            numpy
-            requests
-            xarray
-            cfgrib
-            eccodes
-            pillow
-            matplotlib-base
-            cartopy
+
+      - name: Installa librerie meteo in meteo-eps
+        if: steps.check_run.outputs.changed == 'true'
+        shell: bash -el {0}
+        run: >
+          mamba install -n meteo-eps -y -c conda-forge --strict-channel-priority
+          python=3.11 numpy requests xarray cfgrib eccodes pillow matplotlib-base cartopy
 
       - name: Cache shapefile Natural Earth (Cartopy)
         if: steps.check_run.outputs.changed == 'true'
