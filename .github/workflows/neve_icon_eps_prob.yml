@@ -48,7 +48,8 @@ jobs:
                   try:
                       with urllib.request.urlopen(dir_url, timeout=10) as resp:
                           html = resp.read().decode("utf-8", errors="ignore")
-                      pat = rf"{re.escape(model)}_europe_regular-lat-lon_single-level_{run_str}_{FXX:03d}_[^\"]*snow_gsp\.grib2\.bz2"
+                      pat = rf"{re.escape(model)}_[^_]+_regular-lat-lon_single-level_{run_str}_{FXX:03d}_[^\"]*snow_gsp\.grib2\.bz2"
+
                       if re.search(pat, html):
                           return run_str
                   except Exception:
