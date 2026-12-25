@@ -128,43 +128,81 @@ def _try_load_coords_from_url(url, expected_n):
     raw = bz2.decompress(r.content) if low.endswith(".bz2") else r.content
     return _extract_clon_clat_from_nc_bytes(raw, expected_n)
 
+def _extract_clon_clat_from_any_bytes(raw_bytes, low_name, expected_n):
+    import tarfile
+    if low_name.endswith(".tar.bz2") or low_name.endswith(".tar.gz") or low_name.endswith(".tgz") or low_name.endswith(".tar"):
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*") as tf:
+                for member in tf.getmembers():
+                    if member.isfile() and member.name.lower().endswith(".nc"):
+                        fobj = tf.extractfile(member)
+                        if fobj is not None:
+                            res = _extract_clon_clat_from_nc_bytes(fobj.read(), expected_n)
+                            if res is not None:
+                                return res
+        except Exception:
+            return None
+        return None
+    if low_name.endswith(".bz2"):
+        try:
+            raw_bytes = bz2.decompress(raw_bytes)
+        except Exception:
+            return None
+    return _extract_clon_clat_from_nc_bytes(raw_bytes, expected_n)
+
 def _resolve_unstructured_coords(model, expected_n, uuid_hex):
     key = (model, expected_n)
     if key in GRID_CACHE:
         return GRID_CACHE[key]
 
-    # 1. File griglia ufficiali DWD in /weather/lib/cdo/ (.nc.bz2 e .tar.bz2)
-    cdo_url = "https://" + "opendata.dwd.de" + "/weather/lib/cdo/"
-    _, cdo_files = list_entries(cdo_url, HEADERS)
-    grid_files = [
-        f for f in cdo_files
-        if "icon_grid_" in f and (f.endswith(".nc.bz2") or f.endswith(".tar.bz2") or f.endswith(".nc"))
+    host = "https://" + "opendata.dwd.de"
+    # 1. Percorsi diretti noti per le griglie ICON-D2 (0047_R19B07_L) e ICON-EU (0037_R03B07_N02)
+    direct_names = (
+        [
+            "icon_grid_0047_R19B07_L.nc.bz2",
+            "icon_grid_0047_R19B07_L.nc",
+            "icon_grid_0047_R19B07_L.tar.bz2",
+        ]
+        if "d2" in model
+        else [
+            "icon_grid_0037_R03B07_N02.nc.bz2",
+            "icon_grid_0037_R03B07_N02.nc",
+            "icon_grid_0037_R03B07_N02.tar.bz2",
+        ]
+    )
+    direct_bases = [
+        f"{host}/weather/lib/cdo",
+        f"{host}/weather/nwp/v1/g",
+        f"{host}/weather/nwp/v1/grids",
+        f"{host}/weather/nwp/v1/m/{model}/g",
     ]
-    tags = ["0047", "R19B07"] if "d2" in model else ["0037", "R03B07"]
-    ranked = [f for f in grid_files if any(t in f for t in tags)]
-    ranked += [f for f in grid_files if f not in ranked and "L." in f]
-    ranked += [f for f in grid_files if f not in ranked]
-
-    for fname in ranked[:20]:
-        res = _try_load_coords_from_url(cdo_url + fname, expected_n)
-        if isinstance(res, tuple):
-            GRID_CACHE[key] = res
-            print(f"[{model}] Griglia trovata: {fname} ({expected_n} punti, uuid={uuid_hex})")
-            return res
-
-    # 2. Fallback: indice griglie per UUID su DWD
     if uuid_hex:
-        grid_url = "https://" + "opendata.dwd.de" + f"/weather/grid/{uuid_hex}/"
-        _, gfiles = list_entries(grid_url, HEADERS)
-        for fname in gfiles:
-            res = _try_load_coords_from_url(grid_url + fname, expected_n)
-            if isinstance(res, tuple):
-                GRID_CACHE[key] = res
-                print(f"[{model}] Griglia da UUID: {fname} ({expected_n} punti)")
-                return res
+        direct_bases.insert(0, f"{host}/weather/nwp/v1/g/{uuid_hex}")
+
+    for base in direct_bases:
+        for fname in direct_names:
+            url = f"{base}/{fname}"
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=45)
+                if r.status_code == 200:
+                    res = _extract_clon_clat_from_any_bytes(r.content, fname.lower(), expected_n)
+                    if isinstance(res, tuple):
+                        GRID_CACHE[key] = res
+                        print(f"[{model}] Griglia trovata: {url} ({expected_n} punti)")
+                        return res
+            except Exception:
+                continue
+
+    # 2. Scansione dell'indice /weather/nwp/v1/ per trovare dove DWD pubblica le griglie o CLON/CLAT
+    v1_dirs, v1_files = list_entries(f"{host}/weather/nwp/v1/", HEADERS)
+    m_dirs, m_files = list_entries(f"{host}/weather/nwp/v1/m/{model}/", HEADERS)
+    p_dirs, _ = list_entries(f"{host}/weather/nwp/v1/m/{model}/p/", HEADERS)
+    coord_params = [p for p in p_dirs if any(k in p.upper() for k in ("LON", "LAT", "GRID", "HHL"))]
+    print(f"[{model}] v1 dirs={v1_dirs} files={v1_files[:5]}")
+    print(f"[{model}] model dirs={m_dirs} files={m_files[:5]} coord_params={coord_params}")
 
     raise RuntimeError(
-        f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex}, esempi cdo: {grid_files[:6]})"
+        f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex})"
     )
 
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
