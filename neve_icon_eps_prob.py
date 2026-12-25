@@ -50,57 +50,92 @@ def find_eps_file(model, run_dt, var, fxx):
 BASE_DWD = "https://" + "opendata.dwd.de" + "/weather/nwp"
 RESOLVED_BASE = {}
 
-def resolve_model_grib_url(model):
-    if model in RESOLVED_BASE:
-        return RESOLVED_BASE[model]
+FILE_INDEX = {}
+
+def list_entries(url, headers):
+    r = requests.get(url, headers=headers, timeout=15)
+    if r.status_code != 200:
+        return [], []
+    hrefs = [
+        h for h in re.findall(r'href="([^"]+)"', r.text)
+        if not h.startswith(".") and not h.startswith("?") and not h.startswith("/")
+    ]
+    dirs = [h.rstrip("/") for h in hrefs if h.endswith("/")]
+    files = [h for h in hrefs if not h.endswith("/")]
+    return dirs, files
+
+def find_latest_run(model, fxx=FXX):
     headers = {"User-Agent": "Mozilla/5.0"}
-    roots = [f"{BASE_DWD}/v1/m", f"{BASE_DWD}/v1", BASE_DWD]
-    tag = "d2" if "d2" in model else "eu"
+    model_root = f"{BASE_DWD}/v1/m/{model}"
+    top_dirs, _ = list_entries(f"{model_root}/", headers)
+    print(f"[{model}] Sottocartelle in {model_root}/:", top_dirs[:25])
 
-    for base in roots:
-        r = requests.get(f"{base}/", headers=headers, timeout=15)
-        if r.status_code != 200:
+    # Raccoglie le cartelle foglia che contengono le variabili (es. snow_gsp, snow_con, t_2m)
+    var_parents = []
+    queue = [(model_root, 0)]
+    visited = set()
+    while queue:
+        cur, depth = queue.pop(0)
+        if cur in visited or depth > 4:
             continue
-        dirs = [
-            d.rstrip("/")
-            for d in re.findall(r'href="([^"/]+/)"', r.text)
-            if not d.startswith(".")
-        ]
-        print(f"[{model}] Cartelle in {base}/:", dirs)
-        ranked = [
-            d for d in dirs if tag in d.lower() and "eps" in d.lower()
-        ] + [
-            d for d in dirs if tag in d.lower() and "eps" not in d.lower()
-        ]
-        for d in ranked:
-            for sub in (f"{base}/{d}/grib", f"{base}/{d}"):
-                try:
-                    rs = requests.get(f"{sub}/", headers=headers, timeout=12)
-                    if rs.status_code == 200 and ('href="00/' in rs.text or 'href="03/' in rs.text):
-                        print(f"[{model}] Trovato percorso valido: {sub}")
-                        RESOLVED_BASE[model] = sub
-                        return sub
-                except Exception:
-                    continue
-
-    raise RuntimeError(f"Nessuna cartella compatibile trovata per {model} sotto /weather/nwp/v1/")
-
-    for url in candidates:
-        try:
-            r = requests.get(url + "/", timeout=12)
-            print(f"[{model}] Check {url}/ -> HTTP {r.status_code}")
-            if r.status_code == 200 and 'href="00/' in r.text:
-                RESOLVED_BASE[model] = url
-                return url
-        except Exception:
+        visited.add(cur)
+        dirs, _ = list_entries(f"{cur}/", headers)
+        if "snow_gsp" in dirs:
+            var_parents.append(cur)
             continue
-    try:
-        root = requests.get(f"{BASE_DWD}/", timeout=12)
-        dirs = re.findall(r'href="([^"/]+/)"', root.text)
-        print(f"[{model}] Cartelle radice in {BASE_DWD}/:", [d for d in dirs if "icon" in d.lower()])
-    except Exception as exc:
-        print(f"[{model}] Errore lettura radice {BASE_DWD}/: {exc}")
-    raise RuntimeError(f"Percorso grib non trovato per {model}.")
+        # Se ci sono timestamp YYYYMMDDHH o ore 00..21, tiene prima i più recenti
+        ranked = sorted(
+            [d for d in dirs if "icosahedral" not in d.lower()],
+            reverse=True,
+        )
+        for d in ranked[:8]:
+            queue.append((f"{cur}/{d}", depth + 1))
+
+    if not var_parents:
+        raise RuntimeError(f"Nessuna cartella snow_gsp trovata sotto {model_root}/ (viste: {top_dirs[:25]})")
+
+    found_runs = {}
+    for parent in var_parents:
+        _, files = list_entries(f"{parent}/snow_gsp/", headers)
+        for name in files:
+            if not name.endswith(".bz2") or "icosahedral" in name or f"_{fxx:03d}_" not in name:
+                continue
+            m_ts = re.search(r"(\d{10})", name)
+            if m_ts:
+                run_str = m_ts.group(1)
+                found_runs.setdefault(run_str, []).append(parent)
+
+    if not found_runs:
+        _, sample = list_entries(f"{var_parents[0]}/snow_gsp/", headers)
+        raise RuntimeError(
+            f"Nessun file +{fxx}h trovato in {var_parents[0]}/snow_gsp/ (esempi: {sample[:3]})"
+        )
+
+    latest_str = max(found_runs.keys())
+    FILE_INDEX[(model, latest_str)] = found_runs[latest_str]
+    latest_dt = datetime.datetime.strptime(latest_str, "%Y%m%d%H")
+    print(f"[{model}] Run scelto da DWD: {latest_str} ({found_runs[latest_str][0]})")
+    return latest_dt
+
+def find_eps_file(model, run_dt, var, fxx):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    run_str = run_dt.strftime("%Y%m%d%H")
+    parents = FILE_INDEX.get((model, run_str), [])
+    for parent in parents:
+        var_dir = f"{parent}/{var}"
+        _, files = list_entries(f"{var_dir}/", headers)
+        matches = [
+            name for name in files
+            if name.endswith(".bz2")
+            and "icosahedral" not in name
+            and run_str in name
+            and f"_{fxx:03d}_" in name
+        ]
+        if matches:
+            preferred = [m for m in matches if "regular-lat-lon" in m]
+            chosen = preferred[0] if preferred else matches[0]
+            return f"{var_dir}/{chosen}"
+    return None
 
 def find_eps_file(model, run_dt, var, fxx):
     grib_base = resolve_model_grib_url(model)
