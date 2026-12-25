@@ -23,7 +23,7 @@ LOGO_URL = (
     "https://wp.com"
     "/wp-content/uploads/2020/08/cropped-progettoscienze-1.png?fit=500%2C500&ssl=1"
 )
-BASE_DWD = "https://dwd.de"
+BASE_DWD = "https://opendata." + "dwd.de/weather/nwp"
 TMP_DIR = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
 FXX = 48
 THRESHOLDS_CM = [2, 5, 10]
@@ -55,9 +55,11 @@ def find_latest_run(model, fxx=FXX):
         dir_url = f"{BASE_DWD}/{model}/grib/{hh}/snow_gsp/"
         try:
             r = requests.get(dir_url, timeout=15)
+            print(f"[{model}] GET {dir_url} -> HTTP {r.status_code}")
             if r.status_code != 200:
                 continue
-        except Exception:
+        except Exception as exc:
+            print(f"[{model}] Errore rete {dir_url}: {exc}")
             continue
         links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
         if not sample and links:
@@ -72,14 +74,15 @@ def find_latest_run(model, fxx=FXX):
         latest = max(found)
         print(f"[{model}] Run scelto direttamente da DWD: {latest:%Y%m%d%H}")
         return latest
+    idx_url = f"{BASE_DWD}/{model}/grib/00/"
+    try:
+        ri = requests.get(idx_url, timeout=15)
+        dirs = re.findall(r'href="([^"/]+/)"', ri.text)
+        print(f"[{model}] Cartelle in {idx_url} ({ri.status_code}):", dirs[:40])
+    except Exception as exc:
+        print(f"[{model}] Errore indice {idx_url}: {exc}")
     print(f"[{model}] Esempi file in directory:", sample)
     raise RuntimeError(f"Nessun run {model.upper()} +{fxx}h trovato su DWD.")
-
-
-def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
-    url = find_eps_file(model, run_dt, var, fxx)
-    if not url:
-        raise RuntimeError(f"File mancante: {model} {var} +{fxx}h ({run_dt:%Y%m%d%H})")
     print("Scarico:", url)
     r = requests.get(url, timeout=120)
     r.raise_for_status()
