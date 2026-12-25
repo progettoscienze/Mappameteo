@@ -918,3 +918,124 @@ def build_gust_panel(cfg):
 for cfg in CONFIGS:
     build_gust_panel(cfg)
 
+SNOW_WINDOWS = [
+    (6, [1, 3, 5, 10, 20, 35]),
+    (12, [2, 5, 10, 20, 35, 60]),
+    (24, [5, 15, 30, 50, 80, 120]),
+    (36, [10, 25, 45, 75, 115, 160]),
+    (48, [15, 35, 60, 100, 150, 200]),
+]
+
+def build_snow_windows_panel(cfg):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    model = cfg["model"]
+    run_dt = find_latest_run(model, FXX)
+    run_str = run_dt.strftime("%Y-%m-%d %H:00")
+    out_file = cfg["out"].replace("mappa_prob_neve_", "mappa_prob_neve_fasce_").replace("_48h.png", ".png")
+
+    n_cols = len(SNOW_WINDOWS[0][1])
+    fig, axes = plt.subplots(
+        len(SNOW_WINDOWS), n_cols,
+        figsize=(26.0, 20.2),
+        dpi=115,
+        facecolor="#ffffff",
+        subplot_kw={"projection": ccrs.PlateCarree()},
+    )
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+
+    last_cf = None
+    n_members_ref = 0
+    for row_idx, (lead_h, thresholds) in enumerate(SNOW_WINDOWS):
+        lons, lats, snow_gsp = load_eps_field(
+            model, run_dt, "snow_gsp", lead_h, lon_min, lon_max, lat_min, lat_max
+        )
+        _, _, snow_con = load_eps_field(
+            model, run_dt, "snow_con", lead_h, lon_min, lon_max, lat_min, lat_max
+        )
+        _, _, t2m_k = load_eps_field(
+            model, run_dt, "t_2m", lead_h, lon_min, lon_max, lat_min, lat_max
+        )
+
+        n_members = min(snow_gsp.shape[0], snow_con.shape[0], t2m_k.shape[0])
+        n_members_ref = n_members
+        swe_mm = np.clip(snow_gsp[:n_members] + snow_con[:n_members], 0.0, None)
+        snow_cm = (swe_mm * slr_from_t2m(t2m_k[:n_members] - 273.15)) / 10.0
+        valid_str = (run_dt + datetime.timedelta(hours=lead_h)).strftime("%d/%m %H UTC")
+
+        for col_idx, thr in enumerate(thresholds):
+            ax = axes[row_idx, col_idx]
+            ax.set_facecolor("#ffffff")
+            ax.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+            ax.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+            ax.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+            ax.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.3, zorder=2)
+            ax.add_feature(cfeature.COASTLINE, linewidth=0.65, edgecolor="#334155", zorder=5)
+            ax.add_feature(cfeature.BORDERS, linewidth=0.55, edgecolor="#475569", zorder=5)
+            ax.add_feature(
+                cfeature.STATES.with_scale("10m"),
+                linewidth=0.25,
+                edgecolor="#94a3b8",
+                linestyle=":",
+                zorder=4,
+            )
+
+            prob_pct = np.mean(snow_cm >= thr, axis=0) * 100.0
+            masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
+            last_cf = ax.contourf(
+                lons, lats, masked,
+                levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
+                alpha=0.85, zorder=3,
+            )
+
+            for nome, lo, la in cfg["cities"]:
+                ax.plot(lo, la, "o", color="#0f172a", markersize=1.9, zorder=7)
+                lbl = ax.text(lo + 0.08, la + 0.05, nome, fontsize=4.8, fontweight="bold", color="#0f172a", zorder=8)
+                lbl.set_path_effects(stroke_lbl)
+
+            ax.set_title(f"0–{lead_h}h · ≥ {thr} cm (fino {valid_str})", fontsize=8.5, fontweight="bold", pad=4)
+
+    if SITE_LOGO is not None:
+        box = OffsetImage(SITE_LOGO, zoom=0.068)
+        ab = AnnotationBbox(
+            box,
+            (0.985, 0.98),
+            xycoords="axes fraction",
+            box_alignment=(1.0, 1.0),
+            frameon=True,
+            bboxprops={"facecolor": "white", "edgecolor": "#cbd5e1", "alpha": 0.92, "pad": 2.0},
+            zorder=10,
+        )
+        axes[0, n_cols - 1].add_artist(ab)
+
+    cbar = fig.colorbar(
+        last_cf, ax=axes.ravel().tolist(), orientation="horizontal",
+        fraction=0.02, pad=0.028, aspect=62, shrink=0.58,
+    )
+    cbar.set_ticks(PROB_LEVELS)
+    cbar.set_label(
+        f"Probabilità ensemble (% su {n_members_ref} membri, SLR dinamico per singola scadenza 6–12–24–36–48h)",
+        fontsize=9.8, fontweight="bold",
+    )
+
+    fig.suptitle(
+        f"https://www.progettoscienze.com  |  {cfg['area_title']}: Probabilità neve per fasce 6–12–24–36–48h\n"
+        f"Ensemble {cfg['label']} - Run: {run_str} UTC",
+        fontsize=12.5, fontweight="bold", y=0.985,
+    )
+    fig.text(
+        0.99, 0.008,
+        "© https://www.progettoscienze.com",
+        fontsize=9.0, fontweight="bold", color="#111111",
+        ha="right", va="bottom",
+    )
+    fig.savefig(
+        out_file,
+        bbox_inches="tight",
+        facecolor="#ffffff",
+        pil_kwargs={"compress_level": 6},
+    )
+    plt.close(fig)
+    print("Salvata:", out_file)
+
+for cfg in CONFIGS:
+    build_snow_windows_panel(cfg)
