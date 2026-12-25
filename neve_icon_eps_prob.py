@@ -585,6 +585,224 @@ def build_frost_panel(cfg):
 
 for cfg in CONFIGS:
     build_frost_panel(cfg)
+PREC_THRESHOLDS_MM = [2, 5, 10, 20, 35, 50, 75, 100, 150, 200]
+
+def build_prec_panel(cfg):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    model = cfg["model"]
+    run_dt = find_latest_run(model, FXX)
+    run_str = run_dt.strftime("%Y-%m-%d %H:00")
+    valid_str = (run_dt + datetime.timedelta(hours=FXX)).strftime("%Y-%m-%d %H:00")
+
+    lons, lats, tot_prec = load_eps_field(
+        model, run_dt, "tot_prec", FXX, lon_min, lon_max, lat_min, lat_max
+    )
+    tot_prec = np.clip(tot_prec, 0.0, None)
+    n_members = tot_prec.shape[0]
+    out_file = cfg["out"].replace("mappa_prob_neve_", "mappa_prob_pioggia_")
+
+    fig, axes = plt.subplots(
+        2, 5,
+        figsize=(22.0, 9.2),
+        dpi=120,
+        facecolor="#ffffff",
+        subplot_kw={"projection": ccrs.PlateCarree()},
+    )
+    axes_flat = axes.ravel()
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+
+    last_cf = None
+    for ax, thr in zip(axes_flat, PREC_THRESHOLDS_MM):
+        ax.set_facecolor("#ffffff")
+        ax.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+        ax.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+        ax.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+        ax.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
+        ax.add_feature(cfeature.COASTLINE, linewidth=0.7, edgecolor="#334155", zorder=5)
+        ax.add_feature(cfeature.BORDERS, linewidth=0.6, edgecolor="#475569", zorder=5)
+        ax.add_feature(
+            cfeature.STATES.with_scale("10m"),
+            linewidth=0.28,
+            edgecolor="#94a3b8",
+            linestyle=":",
+            zorder=4,
+        )
+
+        prob_pct = np.mean(tot_prec >= thr, axis=0) * 100.0
+        masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
+        last_cf = ax.contourf(
+            lons, lats, masked,
+            levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
+            alpha=0.85, zorder=3,
+        )
+
+        for nome, lo, la in cfg["cities"]:
+            ax.plot(lo, la, "o", color="#0f172a", markersize=2.0, zorder=7)
+            lbl = ax.text(lo + 0.08, la + 0.05, nome, fontsize=5.1, fontweight="bold", color="#0f172a", zorder=8)
+            lbl.set_path_effects(stroke_lbl)
+
+        ax.set_title(f"Probabilità TOT_PREC ≥ {thr} mm in {FXX}h", fontsize=9.6, fontweight="bold", pad=5)
+
+    if SITE_LOGO is not None:
+        box = OffsetImage(SITE_LOGO, zoom=0.068)
+        ab = AnnotationBbox(
+            box,
+            (0.985, 0.98),
+            xycoords="axes fraction",
+            box_alignment=(1.0, 1.0),
+            frameon=True,
+            bboxprops={"facecolor": "white", "edgecolor": "#cbd5e1", "alpha": 0.92, "pad": 2.0},
+            zorder=10,
+        )
+        axes_flat[4].add_artist(ab)
+
+    cbar = fig.colorbar(
+        last_cf, ax=axes_flat.tolist(), orientation="horizontal",
+        fraction=0.032, pad=0.045, aspect=56, shrink=0.64,
+    )
+    cbar.set_ticks(PROB_LEVELS)
+    cbar.set_label(
+        f"Probabilità ensemble (% su {n_members} membri, cumulata 0–{FXX}h da TOT_PREC)",
+        fontsize=9.8, fontweight="bold",
+    )
+
+    fig.suptitle(
+        f"https://progettoscienze.com  |  {cfg['area_title']}: Probabilità precipitazioni su 10 soglie (+{FXX}h)\n"
+        f"Ensemble {cfg['label']} - Run: {run_str} UTC  →  Valida fino a: {valid_str} UTC",
+        fontsize=12.5, fontweight="bold", y=0.975,
+    )
+    fig.text(
+        0.99, 0.01,
+        "© https://progettoscienze.com",
+        fontsize=9.0, fontweight="bold", color="#111111",
+        ha="right", va="bottom",
+    )
+    fig.savefig(
+        out_file,
+        bbox_inches="tight",
+        facecolor="#ffffff",
+        pil_kwargs={"compress_level": 6},
+    )
+    plt.close(fig)
+    print("Salvata:", out_file)
+
+for cfg in CONFIGS:
+    build_prec_panel(cfg)
+
+
+GUST_THRESHOLDS_KMH = [30, 40, 50, 60, 75, 90, 105, 120, 140, 160]
+GUST_STEPS = [12, 24, 36, 48]
+
+def build_gust_panel(cfg):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    model = cfg["model"]
+    run_dt = find_latest_run(model, FXX)
+    run_str = run_dt.strftime("%Y-%m-%d %H:00")
+    valid_str = (run_dt + datetime.timedelta(hours=FXX)).strftime("%Y-%m-%d %H:00")
+
+    vmax_stack = None
+    lons = lats = None
+    for step in GUST_STEPS:
+        lons, lats, vmax_ms = load_eps_field(
+            model, run_dt, "vmax_10m", step, lon_min, lon_max, lat_min, lat_max
+        )
+        vmax_kmh = np.clip(vmax_ms * 3.6, 0.0, None)
+        vmax_stack = (
+            vmax_kmh
+            if vmax_stack is None
+            else np.maximum(vmax_stack[: vmax_kmh.shape[0]], vmax_kmh[: vmax_stack.shape[0]])
+        )
+
+    n_members = vmax_stack.shape[0]
+    out_file = cfg["out"].replace("mappa_prob_neve_", "mappa_prob_raffiche_")
+
+    fig, axes = plt.subplots(
+        2, 5,
+        figsize=(22.0, 9.2),
+        dpi=120,
+        facecolor="#ffffff",
+        subplot_kw={"projection": ccrs.PlateCarree()},
+    )
+    axes_flat = axes.ravel()
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+
+    last_cf = None
+    for ax, thr in zip(axes_flat, GUST_THRESHOLDS_KMH):
+        ax.set_facecolor("#ffffff")
+        ax.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+        ax.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+        ax.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+        ax.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
+        ax.add_feature(cfeature.COASTLINE, linewidth=0.7, edgecolor="#334155", zorder=5)
+        ax.add_feature(cfeature.BORDERS, linewidth=0.6, edgecolor="#475569", zorder=5)
+        ax.add_feature(
+            cfeature.STATES.with_scale("10m"),
+            linewidth=0.28,
+            edgecolor="#94a3b8",
+            linestyle=":",
+            zorder=4,
+        )
+
+        prob_pct = np.mean(vmax_stack >= thr, axis=0) * 100.0
+        masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
+        last_cf = ax.contourf(
+            lons, lats, masked,
+            levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
+            alpha=0.85, zorder=3,
+        )
+
+        for nome, lo, la in cfg["cities"]:
+            ax.plot(lo, la, "o", color="#0f172a", markersize=2.0, zorder=7)
+            lbl = ax.text(lo + 0.08, la + 0.05, nome, fontsize=5.1, fontweight="bold", color="#0f172a", zorder=8)
+            lbl.set_path_effects(stroke_lbl)
+
+        ax.set_title(f"Probabilità VMAX ≥ {thr} km/h in {FXX}h", fontsize=9.4, fontweight="bold", pad=5)
+
+    if SITE_LOGO is not None:
+        box = OffsetImage(SITE_LOGO, zoom=0.068)
+        ab = AnnotationBbox(
+            box,
+            (0.985, 0.98),
+            xycoords="axes fraction",
+            box_alignment=(1.0, 1.0),
+            frameon=True,
+            bboxprops={"facecolor": "white", "edgecolor": "#cbd5e1", "alpha": 0.92, "pad": 2.0},
+            zorder=10,
+        )
+        axes_flat[4].add_artist(ab)
+
+    cbar = fig.colorbar(
+        last_cf, ax=axes_flat.tolist(), orientation="horizontal",
+        fraction=0.032, pad=0.045, aspect=56, shrink=0.64,
+    )
+    cbar.set_ticks(PROB_LEVELS)
+    cbar.set_label(
+        f"Probabilità ensemble (% su {n_members} membri, massimo su +{', +'.join(str(s) for s in GUST_STEPS)}h)",
+        fontsize=9.8, fontweight="bold",
+    )
+
+    fig.suptitle(
+        f"https://progettoscienze.com  |  {cfg['area_title']}: Probabilità raffiche di vento su 10 soglie (+{FXX}h)\n"
+        f"Ensemble {cfg['label']} - Run: {run_str} UTC  →  Valida fino a: {valid_str} UTC",
+        fontsize=12.5, fontweight="bold", y=0.975,
+    )
+    fig.text(
+        0.99, 0.01,
+        "© https://progettoscienze.com",
+        fontsize=9.0, fontweight="bold", color="#111111",
+        ha="right", va="bottom",
+    )
+    fig.savefig(
+        out_file,
+        bbox_inches="tight",
+        facecolor="#ffffff",
+        pil_kwargs={"compress_level": 6},
+    )
+    plt.close(fig)
+    print("Salvata:", out_file)
+
+for cfg in CONFIGS:
+    build_gust_panel(cfg)
 
 GUST_THRESHOLDS_KMH = [30, 40, 50, 60, 75, 90, 105, 120, 140, 160]
 GUST_STEPS = [12, 24, 36, 48]
