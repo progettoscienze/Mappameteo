@@ -124,7 +124,8 @@ def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
     print("Scarico:", url)
     r = requests.get(url, timeout=120)
     r.raise_for_status()
-    raw_grib = bz2.decompress(r.content)
+    raw_grib = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
+
 
     fd, path = tempfile.mkstemp(suffix=".grib2", dir=TMP_DIR)
     try:
