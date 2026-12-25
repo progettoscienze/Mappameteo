@@ -35,11 +35,15 @@ def find_eps_file(model, run_dt, var, fxx):
     r = requests.get(dir_url, timeout=15)
     if r.status_code != 200:
         return None
-    pattern = rf'href="({re.escape(model)}_europe_regular-lat-lon_single-level_{run_str}_{fxx:03d}_[^"]*{re.escape(var)}\.grib2\.bz2)"'
+    pattern = (
+        rf'href="({re.escape(model)}_[^_]+_regular-lat-lon_single-level_'
+        rf'{run_str}_{fxx:03d}_[^"]*{re.escape(var)}\.grib2\.bz2)"'
+    )
     m = re.search(pattern, r.text)
     if not m:
         return None
     return dir_url + m.group(1)
+
 
 def find_latest_run(model, fxx=FXX):
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
