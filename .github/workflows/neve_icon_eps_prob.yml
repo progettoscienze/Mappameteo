@@ -129,7 +129,8 @@ jobs:
           python3 -c 'import json, os; open("ultimo_run_icon_eps.json", "w", encoding="utf-8").write(json.dumps(json.loads(os.environ["RUNS_JSON"]), indent=2) + "\n")'
           git config user.name "github-actions[bot]"
           git config user.email "action@github.com"
-          git add mappa_prob_neve_icond2_nord_48h.png mappa_prob_neve_iconeu_centrosud_48h.png mappa_prob_gelo_icond2_nord_48h.png mappa_prob_gelo_iconeu_centrosud_48h.png mappa_prob_pioggia_icond2_nord_48h.png mappa_prob_pioggia_iconeu_centrosud_48h.png mappa_prob_raffiche_icond2_nord_48h.png mappa_prob_raffiche_iconeu_centrosud_48h.png ultimo_run_icon_eps.json
+          git add mappa_prob_*.png ultimo_run_icon_eps.json
+
 
 
           if git diff --cached --quiet; then
