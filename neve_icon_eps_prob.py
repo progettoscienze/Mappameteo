@@ -88,18 +88,11 @@ def _read_grib_values(path):
     vals = np.where((vals > 1e19) | np.isnan(vals), 0.0, vals)
     return vals, uuid_hex
 
-def _try_load_coords_from_url(url, expected_n):
-    r = requests.get(url, headers=HEADERS, timeout=60)
-    if r.status_code != 200:
-        return None
-    raw = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
+def _extract_clon_clat_from_nc_bytes(nc_bytes, expected_n):
     fd, path = tempfile.mkstemp(suffix=".nc", dir=TMP_DIR)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(raw)
-        if url.lower().endswith(".grib2") or url.lower().endswith(".grib2.bz2"):
-            arr, _ = _read_grib_values(path)
-            return arr if arr.size == expected_n else None
+            f.write(nc_bytes)
         ds = xr.open_dataset(path)
         clon = np.rad2deg(ds["clon"].values).astype(np.float32)
         clat = np.rad2deg(ds["clat"].values).astype(np.float32)
@@ -113,47 +106,66 @@ def _try_load_coords_from_url(url, expected_n):
             os.remove(path)
     return None
 
+def _try_load_coords_from_url(url, expected_n):
+    import tarfile
+    r = requests.get(url, headers=HEADERS, timeout=90)
+    if r.status_code != 200:
+        return None
+    low = url.lower()
+    if low.endswith(".tar.bz2") or low.endswith(".tar.gz") or low.endswith(".tgz") or low.endswith(".tar"):
+        try:
+            with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:*") as tf:
+                for member in tf.getmembers():
+                    if member.isfile() and member.name.endswith(".nc"):
+                        fobj = tf.extractfile(member)
+                        if fobj is not None:
+                            res = _extract_clon_clat_from_nc_bytes(fobj.read(), expected_n)
+                            if res is not None:
+                                return res
+        except Exception:
+            return None
+        return None
+    raw = bz2.decompress(r.content) if low.endswith(".bz2") else r.content
+    return _extract_clon_clat_from_nc_bytes(raw, expected_n)
+
 def _resolve_unstructured_coords(model, expected_n, uuid_hex):
     key = (model, expected_n)
     if key in GRID_CACHE:
         return GRID_CACHE[key]
 
-    # 1. Prova i parametri CLON / CLAT direttamente dentro v1/m/<modello>/p/
-    p_root = f"{BASE_DWD}/v1/m/{model}/p"
-    clon_arr = clat_arr = None
-    for pname, is_lon in (("CLON", True), ("CLAT", False)):
-        r_dirs, _ = list_entries(f"{p_root}/{pname}/r/", HEADERS)
-        for rd in sorted(r_dirs, reverse=True)[:3]:
-            _, files = list_entries(f"{p_root}/{pname}/r/{rd}/s/", HEADERS)
-            gfiles = [x for x in files if x.endswith(".grib2") or x.endswith(".bz2")]
-            if not gfiles:
-                continue
-            cand = _try_load_coords_from_url(f"{p_root}/{pname}/r/{rd}/s/{gfiles[0]}", expected_n)
-            if cand is not None and not isinstance(cand, tuple):
-                if is_lon:
-                    clon_arr = ((cand + 180.0) % 360.0) - 180.0
-                else:
-                    clat_arr = cand
-                break
-    if clon_arr is not None and clat_arr is not None:
-        GRID_CACHE[key] = (clon_arr, clat_arr)
-        print(f"[{model}] Coordinate caricate da CLON/CLAT ({expected_n} punti)")
-        return GRID_CACHE[key]
-
-    # 2. Fallback: file griglia ufficiale DWD in /weather/lib/cdo/
+    # 1. File griglia ufficiali DWD in /weather/lib/cdo/ (.nc.bz2 e .tar.bz2)
     cdo_url = "https://" + "opendata.dwd.de" + "/weather/lib/cdo/"
     _, cdo_files = list_entries(cdo_url, HEADERS)
-    tag = "R19B07" if "d2" in model else "R03B07"
-    ranked = [f for f in cdo_files if tag in f and "icon_grid_" in f and f.endswith(".nc.bz2")]
-    ranked += [f for f in cdo_files if f not in ranked and "icon_grid_" in f and f.endswith(".nc.bz2")]
-    for fname in ranked[:12]:
+    grid_files = [
+        f for f in cdo_files
+        if "icon_grid_" in f and (f.endswith(".nc.bz2") or f.endswith(".tar.bz2") or f.endswith(".nc"))
+    ]
+    tags = ["0047", "R19B07"] if "d2" in model else ["0037", "R03B07"]
+    ranked = [f for f in grid_files if any(t in f for t in tags)]
+    ranked += [f for f in grid_files if f not in ranked and "L." in f]
+    ranked += [f for f in grid_files if f not in ranked]
+
+    for fname in ranked[:20]:
         res = _try_load_coords_from_url(cdo_url + fname, expected_n)
         if isinstance(res, tuple):
             GRID_CACHE[key] = res
             print(f"[{model}] Griglia trovata: {fname} ({expected_n} punti, uuid={uuid_hex})")
             return res
 
-    raise RuntimeError(f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex})")
+    # 2. Fallback: indice griglie per UUID su DWD
+    if uuid_hex:
+        grid_url = "https://" + "opendata.dwd.de" + f"/weather/grid/{uuid_hex}/"
+        _, gfiles = list_entries(grid_url, HEADERS)
+        for fname in gfiles:
+            res = _try_load_coords_from_url(grid_url + fname, expected_n)
+            if isinstance(res, tuple):
+                GRID_CACHE[key] = res
+                print(f"[{model}] Griglia da UUID: {fname} ({expected_n} punti)")
+                return res
+
+    raise RuntimeError(
+        f"Griglia non trovata per {model} ({expected_n} punti, uuid={uuid_hex}, esempi cdo: {grid_files[:6]})"
+    )
 
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     from scipy.interpolate import griddata
