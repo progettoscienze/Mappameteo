@@ -69,7 +69,24 @@ def find_latest_run(model, fxx=FXX):
 
     raise RuntimeError(f"Nessun run {model.upper()} con {step_file} trovato in {r_root}/")
 
+def _extract_points_from_grib(path):
+    import eccodes
+    with open(path, "rb") as f:
+        gid = eccodes.codes_grib_new_from_file(f)
+        if gid is None:
+            raise RuntimeError(f"Messaggio GRIB vuoto in {path}")
+        try:
+            vals = eccodes.codes_get_values(gid).astype(np.float32)
+            lats = eccodes.codes_get_array(gid, "latitudes").astype(np.float32)
+            lons = eccodes.codes_get_array(gid, "longitudes").astype(np.float32)
+        finally:
+            eccodes.codes_release(gid)
+    lons = ((lons + 180.0) % 360.0) - 180.0
+    vals = np.where((vals > 1e19) | np.isnan(vals), 0.0, vals)
+    return lons, lats, vals
+
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
+    from scipy.interpolate import griddata
     r = requests.get(url, headers=HEADERS, timeout=45)
     r.raise_for_status()
     raw_grib = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
@@ -77,22 +94,29 @@ def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_grib)
-        ds = xr.open_dataset(path, engine="cfgrib", backend_kwargs={"indexpath": ""})
-        ds.load()
+        lons_pt, lats_pt, vals_pt = _extract_points_from_grib(path)
     finally:
         if os.path.exists(path):
             os.remove(path)
 
-    if float(ds.longitude.max()) > 180.0:
-        ds = ds.assign_coords(longitude=(((ds.longitude + 180) % 360) - 180))
-    ds = ds.sortby("longitude").sortby("latitude")
-    sub = ds.sel(
-        longitude=slice(lon_min - 0.4, lon_max + 0.4),
-        latitude=slice(lat_min - 0.4, lat_max + 0.4),
+    mask = (
+        (lons_pt >= lon_min - 0.35)
+        & (lons_pt <= lon_max + 0.35)
+        & (lats_pt >= lat_min - 0.35)
+        & (lats_pt <= lat_max + 0.35)
     )
-    da = sub[next(iter(sub.data_vars))]
-    arr = np.nan_to_num(da.values, nan=0.0).astype(np.float32)
-    return sub.longitude.values, sub.latitude.values, np.squeeze(arr)
+    step = 0.03 if (lon_max - lon_min) <= 9.0 else 0.06
+    glon_1d = np.arange(lon_min, lon_max + step * 0.5, step, dtype=np.float32)
+    glat_1d = np.arange(lat_min, lat_max + step * 0.5, step, dtype=np.float32)
+    glon_2d, glat_2d = np.meshgrid(glon_1d, glat_1d)
+
+    grid_vals = griddata(
+        (lons_pt[mask], lats_pt[mask]),
+        vals_pt[mask],
+        (glon_2d, glat_2d),
+        method="nearest",
+    ).astype(np.float32)
+    return glon_1d, glat_1d, grid_vals
 
 def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
     run_key = run_dt.strftime("%Y%m%d%H")
