@@ -47,19 +47,68 @@ def find_eps_file(model, run_dt, var, fxx):
         ]
     return dir_url + candidates[0] if candidates else None
 
+RESOLVED_BASE = {}
+
+def resolve_model_grib_url(model):
+    if model in RESOLVED_BASE:
+        return RESOLVED_BASE[model]
+    base_fam = model.replace("-eps", "")
+    candidates = [
+        f"{BASE_DWD}/{model}/grib",
+        f"{BASE_DWD}/{model}/eps/grib",
+        f"{BASE_DWD}/{base_fam}-eps/grib",
+        f"{BASE_DWD}/{base_fam}/eps/grib",
+        f"{BASE_DWD}/{base_fam}/grib",
+    ]
+    for url in candidates:
+        try:
+            r = requests.get(url + "/", timeout=12)
+            print(f"[{model}] Check {url}/ -> HTTP {r.status_code}")
+            if r.status_code == 200 and 'href="00/' in r.text:
+                RESOLVED_BASE[model] = url
+                return url
+        except Exception:
+            continue
+    try:
+        root = requests.get(f"{BASE_DWD}/", timeout=12)
+        dirs = re.findall(r'href="([^"/]+/)"', root.text)
+        print(f"[{model}] Cartelle radice in {BASE_DWD}/:", [d for d in dirs if "icon" in d.lower()])
+    except Exception as exc:
+        print(f"[{model}] Errore lettura radice {BASE_DWD}/: {exc}")
+    raise RuntimeError(f"Percorso grib non trovato per {model}.")
+
+def find_eps_file(model, run_dt, var, fxx):
+    grib_base = resolve_model_grib_url(model)
+    run_str = run_dt.strftime("%Y%m%d%H")
+    hh = run_dt.strftime("%H")
+    dir_url = f"{grib_base}/{hh}/{var}/"
+    r = requests.get(dir_url, timeout=15)
+    if r.status_code != 200:
+        return None
+    links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
+    candidates = [
+        name for name in links
+        if "regular-lat-lon" in name and run_str in name and f"_{fxx:03d}_" in name
+    ]
+    if not candidates:
+        candidates = [
+            name for name in links
+            if run_str in name and f"_{fxx:03d}_" in name and "icosahedral" not in name
+        ]
+    return dir_url + candidates[0] if candidates else None
+
 def find_latest_run(model, fxx=FXX):
+    grib_base = resolve_model_grib_url(model)
     found = []
     sample = []
     for hour in range(0, 24, 3):
         hh = f"{hour:02d}"
-        dir_url = f"{BASE_DWD}/{model}/grib/{hh}/snow_gsp/"
+        dir_url = f"{grib_base}/{hh}/snow_gsp/"
         try:
             r = requests.get(dir_url, timeout=15)
-            print(f"[{model}] GET {dir_url} -> HTTP {r.status_code}")
             if r.status_code != 200:
                 continue
-        except Exception as exc:
-            print(f"[{model}] Errore rete {dir_url}: {exc}")
+        except Exception:
             continue
         links = re.findall(r'href="([^"]+\.grib2\.bz2)"', r.text)
         if not sample and links:
@@ -72,17 +121,13 @@ def find_latest_run(model, fxx=FXX):
                 found.append(datetime.datetime.strptime(m_ts.group(1), "%Y%m%d%H"))
     if found:
         latest = max(found)
-        print(f"[{model}] Run scelto direttamente da DWD: {latest:%Y%m%d%H}")
+        print(f"[{model}] Run scelto da {grib_base}: {latest:%Y%m%d%H}")
         return latest
-    idx_url = f"{BASE_DWD}/{model}/grib/00/"
-    try:
-        ri = requests.get(idx_url, timeout=15)
-        dirs = re.findall(r'href="([^"/]+/)"', ri.text)
-        print(f"[{model}] Cartelle in {idx_url} ({ri.status_code}):", dirs[:40])
-    except Exception as exc:
-        print(f"[{model}] Errore indice {idx_url}: {exc}")
+    ri = requests.get(f"{grib_base}/00/", timeout=15)
+    vars_avail = re.findall(r'href="([^"/]+/)"', ri.text)
+    print(f"[{model}] Variabili disponibili in {grib_base}/00/:", vars_avail[:45])
     print(f"[{model}] Esempi file in directory:", sample)
-    raise RuntimeError(f"Nessun run {model.upper()} +{fxx}h trovato su DWD.")
+    raise RuntimeError(f"Nessun run {model.upper()} +{fxx}h trovato in {grib_base}.")
     print("Scarico:", url)
     r = requests.get(url, timeout=120)
     r.raise_for_status()
