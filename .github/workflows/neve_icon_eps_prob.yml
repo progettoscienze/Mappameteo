@@ -28,31 +28,29 @@ jobs:
           import datetime
           import json
           import os
+          import re
           import urllib.request
 
           STATE_FILE = "ultimo_run_icon_eps.json"
           MODELS = ["icon-d2-eps", "icon-eu-eps"]
           FXX = 48
-
-          def dwd_url(model, run_dt):
-              run_str = run_dt.strftime("%Y%m%d%H")
-              hh = run_dt.strftime("%H")
-              return (
-                  f"https://dwd.de{model}/grib/{hh}/snow_gsp/"
-                  f"{model}_europe_regular-lat-lon_single-level_{run_str}_{FXX:03d}_snow_gsp.grib2.bz2"
-              )
+          IS_MANUAL = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
           def latest_available(model):
               now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-              for hours_back in range(2, 27):
+              for hours_back in range(2, 30):
                   t_try = now_utc - datetime.timedelta(hours=hours_back)
                   run_hour = (t_try.hour // 3) * 3
                   cand = t_try.replace(hour=run_hour, minute=0, second=0, microsecond=0)
-                  req = urllib.request.Request(dwd_url(model, cand), method="HEAD")
+                  run_str = cand.strftime("%Y%m%d%H")
+                  hh = cand.strftime("%H")
+                  dir_url = f"https://dwd.de{model}/grib/{hh}/snow_gsp/"
                   try:
-                      with urllib.request.urlopen(req, timeout=8) as resp:
-                          if resp.status == 200:
-                              return cand.strftime("%Y%m%d%H")
+                      with urllib.request.urlopen(dir_url, timeout=10) as resp:
+                          html = resp.read().decode("utf-8", errors="ignore")
+                      pat = rf"{re.escape(model)}_europe_regular-lat-lon_single-level_{run_str}_{FXX:03d}_[^\"]*snow_gsp\.grib2\.bz2"
+                      if re.search(pat, html):
+                          return run_str
                   except Exception:
                       continue
               return None
@@ -63,7 +61,7 @@ jobs:
                   prev = json.load(f)
 
           curr = {m: latest_available(m) for m in MODELS}
-          changed = any(curr[m] is not None and curr[m] != prev.get(m) for m in MODELS)
+          changed = IS_MANUAL or any(curr[m] is not None and curr[m] != prev.get(m) for m in MODELS)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"changed={'true' if changed else 'false'}\n")
@@ -71,7 +69,7 @@ jobs:
 
           print("Precedenti:", prev)
           print("Disponibili:", curr)
-          print("Nuovo run:", changed)
+          print("Esegui generazione:", changed)
 
       - name: Configura Miniforge (Python + eccodes + cfgrib + Cartopy)
         if: steps.check_run.outputs.changed == 'true'
@@ -123,3 +121,4 @@ jobs:
           git commit -m "Aggiorna mappe probabilità neve ICON-EPS (+48h)"
           git pull --rebase origin main
           git push origin main
+
