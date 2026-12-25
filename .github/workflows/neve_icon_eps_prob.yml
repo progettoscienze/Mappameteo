@@ -103,7 +103,8 @@ jobs:
       - name: Genera pannelli ensemble ICON-D2-EPS e ICON-EU-EPS
         if: steps.check_run.outputs.changed == 'true'
         shell: bash -el {0}
-        run: python neve_icon_eps_prob.py
+        run: conda run -n meteo-eps --no-capture-output python neve_icon_eps_prob.py
+
 
       - name: Aggiorna stato, commit e push dei PNG
         if: steps.check_run.outputs.changed == 'true'
