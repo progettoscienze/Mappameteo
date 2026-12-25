@@ -47,19 +47,33 @@ def find_eps_file(model, run_dt, var, fxx):
         ]
     return dir_url + candidates[0] if candidates else None
 
+BASE_DWD = "https://" + "opendata.dwd.de" + "/weather/nwp"
 RESOLVED_BASE = {}
 
 def resolve_model_grib_url(model):
     if model in RESOLVED_BASE:
         return RESOLVED_BASE[model]
-    base_fam = model.replace("-eps", "")
     candidates = [
         f"{BASE_DWD}/{model}/grib",
         f"{BASE_DWD}/{model}/eps/grib",
-        f"{BASE_DWD}/{base_fam}-eps/grib",
-        f"{BASE_DWD}/{base_fam}/eps/grib",
-        f"{BASE_DWD}/{base_fam}/grib",
     ]
+    for url in candidates:
+        try:
+            r = requests.get(
+                url + "/",
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=15,
+            )
+            print(f"[{model}] Check {url}/ -> HTTP {r.status_code}")
+            if r.status_code == 200 and ('href="00/' in r.text or 'href="03/' in r.text):
+                RESOLVED_BASE[model] = url
+                return url
+        except Exception as exc:
+            print(f"[{model}] Errore rete {url}/: {exc}")
+    root = requests.get(f"{BASE_DWD}/", headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+    print(f"[{model}] Root HTTP {root.status_code}: {root.text[:250]!r}")
+    raise RuntimeError(f"Percorso grib non trovato per {model}.")
+
     for url in candidates:
         try:
             r = requests.get(url + "/", timeout=12)
