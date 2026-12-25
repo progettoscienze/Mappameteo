@@ -42,91 +42,37 @@ def list_entries(url, headers):
     files = [h for h in hrefs if not h.endswith("/")]
     return dirs, files
 
-def collect_grib_under(root_url, headers, max_depth=5):
-    urls = []
-    sample_files = []
-    queue = [(root_url.rstrip("/"), 0)]
-    visited = set()
-    while queue:
-        cur, depth = queue.pop(0)
-        if cur in visited or depth > max_depth:
-            continue
-        visited.add(cur)
-        dirs, files = list_entries(f"{cur}/", headers)
-        if not sample_files and files:
-            sample_files = [f"{cur}/{f}" for f in files[:4]]
-        for name in files:
-            low = name.lower()
-            if (".grib" in low or low.endswith(".bz2") or low.endswith(".gz")) and "icosahedral" not in low:
-                urls.append(f"{cur}/{name}")
-        ranked = sorted(
-            [d for d in dirs if "icosahedral" not in d.lower()],
-            reverse=True,
-        )
-        for d in ranked[:12]:
-            queue.append((f"{cur}/{d}", depth + 1))
-    return urls, sample_files
+HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 def find_latest_run(model, fxx=FXX):
-    headers = {"User-Agent": "Mozilla/5.0"}
-    p_root = f"{BASE_DWD}/v1/m/{model}/p"
-    params, _ = list_entries(f"{p_root}/", headers)
-    param_map = {p.lower(): p for p in params}
-    snow_dir = param_map.get("snow_gsp")
-    if not snow_dir:
-        raise RuntimeError(f"Parametro SNOW_GSP assente in {p_root}/ (primi 25: {params[:25]})")
+    step_file = f"PT{fxx:03d}H00M.grib2"
+    r_root = f"{BASE_DWD}/v1/m/{model}/p/SNOW_GSP/r"
+    run_dirs, _ = list_entries(f"{r_root}/", HEADERS)
+    iso_runs = sorted([d for d in run_dirs if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}", d)], reverse=True)
 
-    grib_urls, sample_files = collect_grib_under(f"{p_root}/{snow_dir}", headers, max_depth=5)
-    runs = []
-    for u in grib_urls:
-        fname = u.rsplit("/", 1)[-1]
-        if f"_{fxx:03d}_" not in fname and f"+{fxx:03d}" not in fname and f"_{fxx:02d}_" not in fname:
+    for run_dir in iso_runs[:12]:
+        e_url = f"{r_root}/{run_dir}/e"
+        members, _ = list_entries(f"{e_url}/", HEADERS)
+        if not members:
             continue
-        m_ts = re.search(r"(\d{10})", u)
-        if m_ts:
-            runs.append(m_ts.group(1))
+        test_url = f"{e_url}/{members[0]}/s/{step_file}"
+        try:
+            rh = requests.head(test_url, headers=HEADERS, timeout=10)
+            if rh.status_code == 200:
+                clean_iso = requests.utils.unquote(run_dir)[:13]
+                run_dt = datetime.datetime.strptime(clean_iso, "%Y-%m-%dT%H")
+                FILE_INDEX[(model, run_dt.strftime("%Y%m%d%H"))] = (run_dir, members)
+                print(f"[{model}] Run scelto: {run_dir} ({len(members)} membri, {step_file})")
+                return run_dt
+        except Exception:
+            continue
 
-    if not runs:
-        print(f"[{model}] Primi file visti sotto {snow_dir}:", sample_files)
-        raise RuntimeError(
-            f"Nessun file +{fxx}h trovato sotto {p_root}/{snow_dir}/ (trovati {len(grib_urls)} file GRIB)"
-        )
+    raise RuntimeError(f"Nessun run {model.upper()} con {step_file} trovato in {r_root}/")
 
-    latest_str = max(runs)
-    FILE_INDEX[(model, latest_str)] = (p_root, param_map)
-    latest_dt = datetime.datetime.strptime(latest_str, "%Y%m%d%H")
-    print(f"[{model}] Run scelto da DWD: {latest_str}")
-    return latest_dt
-
-def find_eps_file(model, run_dt, var, fxx):
-    headers = {"User-Agent": "Mozilla/5.0"}
-    run_str = run_dt.strftime("%Y%m%d%H")
-    p_root, param_map = FILE_INDEX.get((model, run_str), (f"{BASE_DWD}/v1/m/{model}/p", {}))
-    real_var = param_map.get(var.lower(), var.upper())
-    grib_urls, _ = collect_grib_under(f"{p_root}/{real_var}", headers, max_depth=5)
-    matches = [
-        u for u in grib_urls
-        if run_str in u and (
-            f"_{fxx:03d}_" in u.rsplit("/", 1)[-1]
-            or f"+{fxx:03d}" in u.rsplit("/", 1)[-1]
-            or f"_{fxx:02d}_" in u.rsplit("/", 1)[-1]
-        )
-    ]
-    if not matches:
-        return None
-    preferred = [u for u in matches if "regular-lat-lon" in u.lower()]
-    return preferred[0] if preferred else matches[0]
-
-def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
-    url = find_eps_file(model, run_dt, var, fxx)
-    if not url:
-        raise RuntimeError(f"File mancante: {model} {var} +{fxx}h ({run_dt:%Y%m%d%H})")
-    print("Scarico:", url)
-    r = requests.get(url, timeout=120)
+def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
+    r = requests.get(url, headers=HEADERS, timeout=45)
     r.raise_for_status()
     raw_grib = bz2.decompress(r.content) if url.lower().endswith(".bz2") else r.content
-
-
     fd, path = tempfile.mkstemp(suffix=".grib2", dir=TMP_DIR)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -145,12 +91,26 @@ def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
         latitude=slice(lat_min - 0.4, lat_max + 0.4),
     )
     da = sub[next(iter(sub.data_vars))]
-    if "number" in da.dims:
-        da = da.transpose("number", "latitude", "longitude")
-        arr = np.nan_to_num(da.values, nan=0.0).astype(np.float32)
-    else:
-        arr = np.nan_to_num(da.values, nan=0.0).astype(np.float32)[np.newaxis, ...]
-    return sub.longitude.values, sub.latitude.values, arr
+    arr = np.nan_to_num(da.values, nan=0.0).astype(np.float32)
+    return sub.longitude.values, sub.latitude.values, np.squeeze(arr)
+
+def load_eps_field(model, run_dt, var, fxx, lon_min, lon_max, lat_min, lat_max):
+    run_key = run_dt.strftime("%Y%m%d%H")
+    run_dir, members = FILE_INDEX[(model, run_key)]
+    param = var.upper()
+    step_file = f"PT{fxx:03d}H00M.grib2"
+    base_e = f"{BASE_DWD}/v1/m/{model}/p/{param}/r/{run_dir}/e"
+    urls = [f"{base_e}/{m}/s/{step_file}" for m in members]
+    print(f"[{model}] Scarico {len(urls)} membri per {param} ({step_file})")
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(
+            ex.map(lambda u: _download_one_member(u, lon_min, lon_max, lat_min, lat_max), urls)
+        )
+
+    lons, lats = results[0][0], results[0][1]
+    stacked = np.stack([item[2] for item in results], axis=0)
+    return lons, lats, stacked
 
 def slr_from_t2m(t2m_c):
     return np.clip(9.5 - 0.7 * (t2m_c + 1.0), 6.0, 15.0)
