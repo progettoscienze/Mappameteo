@@ -36,9 +36,10 @@ jobs:
           FXX = 48
           IS_MANUAL = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
-                    def latest_available(model):
+          def latest_available(model):
               step_file = f"PT{FXX:03d}H00M.grib2"
-              r_root = f"https://dwd.de{model}/p/SNOW_GSP/r/"
+              r_root = "https://" + "opendata.dwd.de" + f"/weather/nwp/v1/m/{model}/p/SNOW_GSP/r/"
+
               try:
                   with urllib.request.urlopen(r_root, timeout=12) as resp:
                       html = resp.read().decode("utf-8", errors="ignore")
