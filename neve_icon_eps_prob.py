@@ -150,7 +150,11 @@ def _extract_clon_clat_from_any_bytes(raw_bytes, low_name, expected_n):
             return None
     return _extract_clon_clat_from_nc_bytes(raw_bytes, expected_n)
 
-def _find_first_grib_under(root_url, max_depth=4):
+import threading
+
+GRID_LOCK = threading.Lock()
+
+def _find_first_grib_under(root_url, max_depth=6):
     queue = [(root_url.rstrip("/"), 0)]
     visited = set()
     while queue:
@@ -163,7 +167,7 @@ def _find_first_grib_under(root_url, max_depth=4):
             low = f.lower()
             if low.endswith(".grib2") or low.endswith(".grib2.bz2"):
                 return f"{cur}/{f}"
-        for d in sorted(dirs, reverse=True)[:4]:
+        for d in sorted(dirs, reverse=True)[:2]:
             queue.append((f"{cur}/{d}", depth + 1))
     return None
 
@@ -181,29 +185,29 @@ def _load_coord_grib_values(url, expected_n):
             os.remove(path)
     if vals.size != expected_n:
         raise RuntimeError(f"Lunghezza coordinate ({vals.size}) diversa da {expected_n} in {url}")
-    # Se i valori sono in radianti (|max| <= 4), converte automaticamente in gradi
     if float(np.max(np.abs(vals))) <= 4.0:
         vals = np.rad2deg(vals).astype(np.float32)
     return vals
 
 def _resolve_unstructured_coords(model, expected_n, uuid_hex):
     key = (model, expected_n)
-    if key in GRID_CACHE:
+    with GRID_LOCK:
+        if key in GRID_CACHE:
+            return GRID_CACHE[key]
+
+        p_root = f"{BASE_DWD}/v1/m/{model}/p"
+        clon_url = _find_first_grib_under(f"{p_root}/CLON")
+        clat_url = _find_first_grib_under(f"{p_root}/CLAT")
+        if not clon_url or not clat_url:
+            raise RuntimeError(f"CLON/CLAT non trovati sotto {p_root}/ (clon={clon_url}, clat={clat_url})")
+
+        clon = _load_coord_grib_values(clon_url, expected_n)
+        clat = _load_coord_grib_values(clat_url, expected_n)
+        clon = ((clon + 180.0) % 360.0) - 180.0
+
+        GRID_CACHE[key] = (clon, clat)
+        print(f"[{model}] Coordinate caricate da {clon_url} ({expected_n} punti)")
         return GRID_CACHE[key]
-
-    p_root = f"{BASE_DWD}/v1/m/{model}/p"
-    clon_url = _find_first_grib_under(f"{p_root}/CLON")
-    clat_url = _find_first_grib_under(f"{p_root}/CLAT")
-    if not clon_url or not clat_url:
-        raise RuntimeError(f"CLON/CLAT non trovati sotto {p_root}/ (clon={clon_url}, clat={clat_url})")
-
-    clon = _load_coord_grib_values(clon_url, expected_n)
-    clat = _load_coord_grib_values(clat_url, expected_n)
-    clon = ((clon + 180.0) % 360.0) - 180.0
-
-    GRID_CACHE[key] = (clon, clat)
-    print(f"[{model}] Coordinate caricate da CLON/CLAT ({expected_n} punti)")
-    return GRID_CACHE[key]
 
 def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     from scipy.interpolate import griddata
