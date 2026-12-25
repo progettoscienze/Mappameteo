@@ -86,6 +86,12 @@ jobs:
         run: >
           conda install -n meteo-eps -y -c conda-forge --strict-channel-priority
           python=3.11 numpy requests xarray cfgrib eccodes pillow matplotlib-base cartopy
+      - name: Installa librerie meteo in meteo-eps
+        if: steps.check_run.outputs.changed == 'true'
+        shell: bash -el {0}
+        run: >
+          conda install -n meteo-eps -y -c conda-forge --strict-channel-priority
+          python=3.11 numpy scipy requests xarray cfgrib eccodes pillow matplotlib-base cartopy
 
 
       - name: Cache shapefile Natural Earth (Cartopy)
