@@ -1187,27 +1187,45 @@ ISO_COLORS_500 = {
     -50: "#311042",
 }
 
+PRESSURE_DIR_CACHE = {}
+
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
     step_file = f"PT{step_h:03d}H00M.grib2"
+    cache_key = (model, run_dir, hpa)
+    if cache_key in PRESSURE_DIR_CACHE:
+        return [f"{d}/{step_file}" for d in PRESSURE_DIR_CACHE[cache_key]]
+
     r_base = f"{BASE_DWD}/v1/m/{model}/p/T/r/{run_dir}"
-    tokens = {str(hpa), str(hpa * 100)}
+    pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
     queue = [(r_base, 0)]
     visited = set()
-    urls = []
+    member_dirs = []
+    sample_dirs = []
+
     while queue:
         cur, depth = queue.pop(0)
-        if cur in visited or depth > 5:
+        if cur in visited or depth > 6:
             continue
         visited.add(cur)
         dirs, files = list_entries(f"{cur}/", HEADERS)
-        parts = set(cur.split("/"))
-        if step_file in files and (parts & tokens):
-            urls.append(f"{cur}/{step_file}")
+        if not sample_dirs and dirs:
+            sample_dirs = [f"{cur}/{d}" for d in dirs[:6]]
+        rel = cur[len(r_base):]
+        if any(f.endswith(".grib2") for f in files) and pat_hpa.search(rel):
+            member_dirs.append(cur)
             continue
         for d in sorted(dirs):
-            if d in ("e", "s", "l") or d in tokens or d.isdigit():
+            if d in ("e", "s", "l") or pat_hpa.search(d) or d.isdigit():
                 queue.append((f"{cur}/{d}", depth + 1))
-    return sorted(set(urls))
+
+    member_dirs = sorted(set(member_dirs))
+    if member_dirs:
+        PRESSURE_DIR_CACHE[cache_key] = member_dirs
+        print(f"[{model}] Trovate {len(member_dirs)} cartelle per {hpa} hPa (es: {member_dirs[0]})")
+        return [f"{d}/{step_file}" for d in member_dirs]
+
+    print(f"[{model}] Nessuna cartella per {hpa} hPa sotto {r_base} (esempi: {sample_dirs[:4]})")
+    return []
 
 def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
     if hpa is None:
