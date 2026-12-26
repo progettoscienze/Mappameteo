@@ -219,7 +219,7 @@ def _resolve_unstructured_coords(model, expected_n, uuid_hex):
         print(f"[{model}] Coordinate caricate da {clon_url} ({expected_n} punti)")
         return GRID_CACHE[key]
 
-def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
+def _download_one_member(url, lon_min, lon_max, lat_min, lat_max, target_hpa=None):
     from scipy.interpolate import griddata
     model = "icon-d2-eps" if "icon-d2-eps" in url else "icon-eu-eps"
     r = requests.get(url, headers=HEADERS, timeout=45)
@@ -229,7 +229,7 @@ def _download_one_member(url, lon_min, lon_max, lat_min, lat_max):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_grib)
-        vals_pt, uuid_hex = _read_grib_values(path)
+        vals_pt, uuid_hex = _read_grib_values(path, target_hpa=target_hpa)
     finally:
         if os.path.exists(path):
             os.remove(path)
