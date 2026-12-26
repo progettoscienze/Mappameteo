@@ -1164,3 +1164,165 @@ def export_extra_single_maps(cfg):
 for cfg in CONFIGS:
     export_extra_single_maps(cfg)
 
+TEMP_HOURS = list(range(1, FXX + 1))
+TEMP_LEVELS = [
+    ("suolo", "Suolo (T 2m)", None),
+    ("950hpa", "950 hPa", 950),
+    ("850hpa", "850 hPa", 850),
+    ("500hpa", "500 hPa", 500),
+]
+
+ISO_COLORS_LOW = {
+    30: "#ff00ff",
+    20: "#dc2626",
+    10: "#eab308",
+    0: "#16a34a",
+    -10: "#38bdf8",
+    -20: "#1d4ed8",
+    -30: "#7e22ce",
+}
+ISO_COLORS_500 = {
+    **ISO_COLORS_LOW,
+    -40: "#581c87",
+    -50: "#311042",
+}
+
+def _find_pressure_step_urls(model, run_dir, hpa, step_h):
+    step_file = f"PT{step_h:03d}H00M.grib2"
+    r_base = f"{BASE_DWD}/v1/m/{model}/p/T/r/{run_dir}"
+    tokens = {str(hpa), str(hpa * 100)}
+    queue = [(r_base, 0)]
+    visited = set()
+    urls = []
+    while queue:
+        cur, depth = queue.pop(0)
+        if cur in visited or depth > 5:
+            continue
+        visited.add(cur)
+        dirs, files = list_entries(f"{cur}/", HEADERS)
+        parts = set(cur.split("/"))
+        if step_file in files and (parts & tokens):
+            urls.append(f"{cur}/{step_file}")
+            continue
+        for d in sorted(dirs):
+            if d in ("e", "s", "l") or d in tokens or d.isdigit():
+                queue.append((f"{cur}/{d}", depth + 1))
+    return sorted(set(urls))
+
+def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
+    if hpa is None:
+        lons, lats, stack_k = load_eps_field(
+            model, run_dt, "t_2m", step_h, lon_min, lon_max, lat_min, lat_max
+        )
+        return lons, lats, np.mean(stack_k - 273.15, axis=0)
+
+    run_key = run_dt.strftime("%Y%m%d%H")
+    run_dir, _ = FILE_INDEX[(model, run_key)]
+    urls = _find_pressure_step_urls(model, run_dir, hpa, step_h)
+    if not urls:
+        return None, None, None
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(
+            ex.map(lambda u: _download_one_member(u, lon_min, lon_max, lat_min, lat_max), urls)
+        )
+    lons, lats = results[0][0], results[0][1]
+    stack_k = np.stack([item[2] for item in results], axis=0)
+    return lons, lats, np.mean(stack_k - 273.15, axis=0)
+
+def export_hourly_temp_maps(cfg):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    model = cfg["model"]
+    area_tag = "icond2_nord" if "d2" in model else "iconeu_centrosud"
+    run_dt = find_latest_run(model, FXX)
+    run_str = run_dt.strftime("%Y-%m-%d %H:00")
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+
+    for lvl_tag, lvl_label, hpa in TEMP_LEVELS:
+        key_map = ISO_COLORS_500 if hpa == 500 else ISO_COLORS_LOW
+        vmin, vmax = (-52, -4) if hpa == 500 else (-28, 32)
+        for step_h in TEMP_HOURS:
+            try:
+                lons, lats, temp_c = _load_temp_mean_c(
+                    model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max
+                )
+            except Exception as exc:
+                print(f"[{model}] Salto {lvl_tag} +{step_h}h: {exc}")
+                continue
+            if temp_c is None:
+                continue
+
+            valid_str = (run_dt + datetime.timedelta(hours=step_h)).strftime("%d/%m %H UTC")
+            out_file = f"mappa_temp_oraria_{area_tag}_{lvl_tag}_{step_h:02d}h.png"
+
+            fig_t = plt.figure(figsize=(8.6, 6.4), dpi=120, facecolor="#ffffff")
+            ax_t = plt.axes(projection=ccrs.PlateCarree())
+            ax_t.set_facecolor("#ffffff")
+            ax_t.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+            ax_t.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+            ax_t.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+            ax_t.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
+            ax_t.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#334155", zorder=5)
+            ax_t.add_feature(cfeature.BORDERS, linewidth=0.65, edgecolor="#475569", zorder=5)
+            ax_t.add_feature(
+                cfeature.STATES.with_scale("10m"),
+                linewidth=0.3,
+                edgecolor="#94a3b8",
+                linestyle=":",
+                zorder=4,
+            )
+
+            cf_t = ax_t.contourf(
+                lons, lats, temp_c,
+                levels=np.arange(vmin, vmax + 2, 2),
+                cmap="RdYlBu_r",
+                alpha=0.68,
+                extend="both",
+                zorder=2,
+            )
+            minor_lv = [lv for lv in range(vmin, vmax + 1, 2) if lv not in key_map]
+            cs_m = ax_t.contour(
+                lons, lats, temp_c,
+                levels=minor_lv,
+                colors="#475569",
+                linestyles="dashed",
+                linewidths=0.55,
+                alpha=0.65,
+                zorder=3,
+            )
+            ax_t.clabel(cs_m, inline=True, fontsize=6.0, fmt="%d°", colors="#475569")
+
+            dmin, dmax = float(np.nanmin(temp_c)), float(np.nanmax(temp_c))
+            major_lv = [lv for lv in sorted(key_map.keys()) if dmin <= lv <= dmax]
+            if major_lv:
+                cs_k = ax_t.contour(
+                    lons, lats, temp_c,
+                    levels=major_lv,
+                    colors=[key_map[lv] for lv in major_lv],
+                    linestyles="solid",
+                    linewidths=2.1,
+                    zorder=4,
+                )
+                for lbl_k in ax_t.clabel(cs_k, inline=True, fontsize=7.8, fmt="%d°"):
+                    lbl_k.set_fontweight("bold")
+                    lbl_k.set_path_effects(stroke_lbl)
+
+            for nome, lo, la in cfg["cities"]:
+                ax_t.plot(lo, la, "o", color="#0f172a", markersize=2.6, zorder=7)
+                lbl_c = ax_t.text(lo + 0.08, la + 0.05, nome, fontsize=6.4, fontweight="bold", color="#0f172a", zorder=8)
+                lbl_c.set_path_effects(stroke_lbl)
+
+            cbar_t = fig_t.colorbar(cf_t, ax=ax_t, orientation="horizontal", pad=0.04, aspect=36, shrink=0.82)
+            cbar_t.set_label(f"Temperatura media ensemble {lvl_label} (°C)", fontsize=9, fontweight="bold")
+            ax_t.set_title(
+                f"https://progettoscienze.com  |  {cfg['area_title']}\n"
+                f"Temperatura {lvl_label} · +{step_h:02d}h (valida {valid_str}) · Run {run_str} UTC",
+                fontsize=10.2, fontweight="bold", pad=10,
+            )
+            fig_t.savefig(out_file, bbox_inches="tight", facecolor="#ffffff", pil_kwargs={"compress_level": 6})
+            plt.close(fig_t)
+        print(f"[{model}] Salvate mappe orarie temperatura: {lvl_tag} (1h–{FXX}h)")
+
+for cfg in CONFIGS:
+    export_hourly_temp_maps(cfg)
+
+
