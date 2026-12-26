@@ -1201,8 +1201,8 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
     pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
     queue = [(r_base, 0)]
     visited = set()
-    member_dirs = []
-    sample_dirs = []
+    matched_dirs = []
+    generic_member_dirs = []
 
     while queue:
         cur, depth = queue.pop(0)
@@ -1210,23 +1210,23 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
             continue
         visited.add(cur)
         dirs, files = list_entries(f"{cur}/", HEADERS)
-        if not sample_dirs and dirs:
-            sample_dirs = [f"{cur}/{d}" for d in dirs[:6]]
         rel = cur[len(r_base):]
-        if any(f.endswith(".grib2") for f in files) and pat_hpa.search(rel):
-            member_dirs.append(cur)
+        if any(f.endswith(".grib2") for f in files):
+            if pat_hpa.search(rel):
+                matched_dirs.append(cur)
+            else:
+                generic_member_dirs.append(cur)
             continue
         for d in sorted(dirs):
-            if d in ("e", "s", "l") or pat_hpa.search(d) or d.isdigit():
-                queue.append((f"{cur}/{d}", depth + 1))
+            queue.append((f"{cur}/{d}", depth + 1))
 
-    member_dirs = sorted(set(member_dirs))
-    if member_dirs:
-        PRESSURE_DIR_CACHE[cache_key] = member_dirs
-        print(f"[{model}] Trovate {len(member_dirs)} cartelle per {hpa} hPa (es: {member_dirs[0]})")
-        return [f"{d}/{step_file}" for d in member_dirs]
+    chosen = sorted(set(matched_dirs)) if matched_dirs else sorted(set(generic_member_dirs))
+    if chosen:
+        PRESSURE_DIR_CACHE[cache_key] = chosen
+        print(f"[{model}] {hpa} hPa: {len(chosen)} cartelle (es: {chosen[0]})")
+        return [f"{d}/{step_file}" for d in chosen]
 
-    print(f"[{model}] Nessuna cartella per {hpa} hPa sotto {r_base} (esempi: {sample_dirs[:4]})")
+    print(f"[{model}] Nessun file trovato sotto {r_base}")
     return []
 
 def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
