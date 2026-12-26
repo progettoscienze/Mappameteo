@@ -1205,10 +1205,10 @@ PRESSURE_LOGGED = set()
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
     step_names = {f"PT{step_h:03d}H00M.grib2", f"PT{step_h:02d}H00M.grib2", f"PT{step_h:03d}H.grib2"}
     cache_key = (model, run_dir, hpa)
-        if cache_key in PRESSURE_DIR_CACHE:
-        base_dirs, fmt_template = PRESSURE_DIR_CACHE[cache_key]
-        cur_step = f"PT{step_h:03d}H00M.grib2" if "00M" in fmt_template else fmt_template
-        return [f"{d}/{cur_step}" for d in base_dirs]
+    if cache_key in PRESSURE_DIR_CACHE:
+    base_dirs, fmt_template = PRESSURE_DIR_CACHE[cache_key]
+    cur_step = f"PT{step_h:03d}H00M.grib2" if "00M" in fmt_template else fmt_template
+    return [f"{d}/{cur_step}" for d in base_dirs]
 
     p_root = f"{BASE_DWD}/v1/m/{model}/p"
     r_base = f"{p_root}/T/r/{run_dir}"
