@@ -1173,6 +1173,8 @@ TEMP_LEVELS = [
 ]
 
 ISO_COLORS_LOW = {
+    50: "#881337",   # bordeaux scurissimo (+50 °C)
+    40: "#be123c",   # cremisi intenso (+40 °C)
     30: "#ff00ff",
     20: "#dc2626",
     10: "#eab308",
@@ -1239,7 +1241,7 @@ def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat
     urls = _find_pressure_step_urls(model, run_dir, hpa, step_h)
     if not urls:
         return None, None, None
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         results = list(
             ex.map(lambda u: _download_one_member(u, lon_min, lon_max, lat_min, lat_max), urls)
         )
@@ -1257,7 +1259,7 @@ def export_hourly_temp_maps(cfg):
 
     for lvl_tag, lvl_label, hpa in TEMP_LEVELS:
         key_map = ISO_COLORS_500 if hpa == 500 else ISO_COLORS_LOW
-        vmin, vmax = (-52, -4) if hpa == 500 else (-28, 32)
+        vmin, vmax = (-52, -4) if hpa == 500 else (-28, 50)
         for step_h in TEMP_HOURS:
             try:
                 lons, lats, temp_c = _load_temp_mean_c(
