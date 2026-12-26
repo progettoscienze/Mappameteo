@@ -71,22 +71,32 @@ def find_latest_run(model, fxx=FXX):
 
 GRID_CACHE = {}
 
-def _read_grib_values(path):
+def _read_grib_values(path, target_hpa=None):
     import eccodes
     with open(path, "rb") as f:
-        gid = eccodes.codes_grib_new_from_file(f)
-        if gid is None:
-            raise RuntimeError(f"Messaggio GRIB vuoto in {path}")
-        try:
-            vals = eccodes.codes_get_values(gid).astype(np.float32)
+        while True:
+            gid = eccodes.codes_grib_new_from_file(f)
+            if gid is None:
+                break
             try:
-                uuid_hex = eccodes.codes_get_string(gid, "uuidOfHGrid")
-            except Exception:
-                uuid_hex = ""
-        finally:
-            eccodes.codes_release(gid)
-    vals = np.where((vals > 1e19) | np.isnan(vals), 0.0, vals)
-    return vals, uuid_hex
+                if target_hpa is not None:
+                    try:
+                        lvl = eccodes.codes_get_long(gid, "level")
+                    except Exception:
+                        lvl = None
+                    if lvl not in (target_hpa, target_hpa * 100):
+                        continue
+                vals = eccodes.codes_get_values(gid).astype(np.float32)
+                try:
+                    uuid_hex = eccodes.codes_get_string(gid, "uuidOfHGrid")
+                except Exception:
+                    uuid_hex = ""
+                vals = np.where((vals > 1e19) | np.isnan(vals), 0.0, vals)
+                return vals, uuid_hex
+            finally:
+                eccodes.codes_release(gid)
+    raise RuntimeError(f"Livello {target_hpa} hPa non trovato in {path}")
+
 
 def _extract_clon_clat_from_nc_bytes(nc_bytes, expected_n):
     fd, path = tempfile.mkstemp(suffix=".nc", dir=TMP_DIR)
