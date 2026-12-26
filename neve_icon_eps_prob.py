@@ -1202,11 +1202,7 @@ PRESSURE_DIR_CACHE = {}
 PRESSURE_LOGGED = set()
 
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
-    step_names = {
-        f"PT{step_h:03d}H00M.grib2",
-        f"PT{step_h:02d}H00M.grib2",
-        f"PT{step_h:03d}H.grib2",
-    }
+    step_file = f"PT{step_h:03d}H00M.grib2"
     cache_key = (model, run_dir, hpa)
     if cache_key in PRESSURE_DIR_CACHE:
         base_dirs, fmt_template = PRESSURE_DIR_CACHE[cache_key]
@@ -1214,61 +1210,58 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
         return [f"{d}/{cur_step}" for d in base_dirs]
 
     t_root = f"{BASE_DWD}/v1/m/{model}/p/T"
-    t_dirs, _ = list_entries(f"{t_root}/", HEADERS)
-    r_root = f"{t_root}/r"
-    r_dirs, _ = list_entries(f"{r_root}/", HEADERS)
-    cand_runs = [run_dir] if run_dir in r_dirs else []
-    cand_runs += [rd for rd in sorted(r_dirs, reverse=True)[:3] if rd not in cand_runs]
-
+    lvt_root = f"{t_root}/lvt1"
     pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
-    found_urls = []
-    diag = []
 
-    for rd in cand_runs:
-        r_base = f"{r_root}/{rd}"
-        e_dirs, _ = list_entries(f"{r_base}/e/", HEADERS)
-        if not e_dirs:
-            sub_d, sub_f = list_entries(f"{r_base}/", HEADERS)
-            diag.append(f"{r_base} -> dirs={sub_d[:6]} files={sub_f[:3]}")
+    # Trova tutte le cartelle r/ sotto p/T/lvt1/ che corrispondono alla quota richiesta
+    level_r_roots = []
+    queue = [(lvt_root, 0)]
+    visited = set()
+    seen_lvt = []
+    while queue:
+        cur, depth = queue.pop(0)
+        if cur in visited or depth > 4:
             continue
-        sample_m = sorted(e_dirs)[0]
-        queue = [(f"{r_base}/e/{sample_m}", 0)]
-        visited = set()
-        hit_sample = None
-        while queue:
-            cur, depth = queue.pop(0)
-            if cur in visited or depth > 6:
-                continue
-            visited.add(cur)
-            dirs, files = list_entries(f"{cur}/", HEADERS)
-            gfiles = [f for f in files if f.endswith(".grib2") or f.endswith(".grib2.bz2")]
-            if gfiles:
-                step_hit = next((f for f in gfiles if f in step_names), gfiles[0])
-                rel = cur[len(f"{r_base}/e/{sample_m}"):]
-                if pat_hpa.search(rel) or pat_hpa.search(step_hit) or "s" == cur.rsplit("/", 1)[-1]:
-                    if pat_hpa.search(rel) or pat_hpa.search(step_hit):
-                        hit_sample = (cur, step_hit)
-                        break
-                    if hit_sample is None:
-                        hit_sample = (cur, step_hit)
-                continue
-            for d in sorted(dirs):
+        visited.add(cur)
+        dirs, _ = list_entries(f"{cur}/", HEADERS)
+        if not seen_lvt and dirs:
+            seen_lvt = dirs[:12]
+        rel = cur[len(lvt_root):]
+        if "r" in dirs and (not rel or pat_hpa.search(rel)):
+            level_r_roots.append((bool(pat_hpa.search(rel)), f"{cur}/r"))
+            continue
+        for d in sorted(dirs):
+            if pat_hpa.search(d) or not d.isdigit():
                 queue.append((f"{cur}/{d}", depth + 1))
 
-        if hit_sample is not None:
-            sample_dir, sample_step = hit_sample
-            fmt_step = f"PT{step_h:03d}H00M.grib2" if "00M" in sample_step else sample_step
-            suffix = sample_dir[len(f"{r_base}/e/{sample_m}"):]
-            dirs_sorted = [f"{r_base}/e/{m}{suffix}" for m in sorted(e_dirs)]
-            PRESSURE_DIR_CACHE[cache_key] = (dirs_sorted, fmt_step)
-            print(f"[{model}] {hpa} hPa: {len(dirs_sorted)} membri -> {dirs_sorted[0]}/{fmt_step}")
-            return [f"{d}/{fmt_step}" for d in dirs_sorted]
+    # Dà priorità alle cartelle che contengono esplicitamente 950/850/500 (o 95000/85000/50000)
+    level_r_roots.sort(key=lambda item: item[0], reverse=True)
+
+    for _, r_root in level_r_roots:
+        r_dirs, _ = list_entries(f"{r_root}/", HEADERS)
+        cand_runs = [run_dir] if run_dir in r_dirs else []
+        cand_runs += [rd for rd in sorted(r_dirs, reverse=True)[:3] if rd not in cand_runs]
+        for rd in cand_runs:
+            e_url = f"{r_root}/{rd}/e"
+            e_dirs, _ = list_entries(f"{e_url}/", HEADERS)
+            if not e_dirs:
+                continue
+            members = sorted(e_dirs)
+            s_dir = f"{e_url}/{members[0]}/s"
+            _, s_files = list_entries(f"{s_dir}/", HEADERS)
+            gfiles = [f for f in s_files if f.endswith(".grib2")]
+            if gfiles:
+                fmt_step = step_file if step_file in gfiles or "00M" in gfiles[0] else gfiles[0]
+                dirs_sorted = [f"{e_url}/{m}/s" for m in members]
+                PRESSURE_DIR_CACHE[cache_key] = (dirs_sorted, fmt_step)
+                print(f"[{model}] {hpa} hPa: {len(dirs_sorted)} membri -> {dirs_sorted[0]}/{fmt_step}")
+                return [f"{d}/{fmt_step}" for d in dirs_sorted]
 
     if (model, run_dir) not in PRESSURE_LOGGED:
         PRESSURE_LOGGED.add((model, run_dir))
-        print(f"[{model}] Struttura p/T: dirs={t_dirs[:8]} runs={cand_runs} diag={diag[:3]}")
+        print(f"[{model}] lvt1 dirs={seen_lvt} | r_roots={[x[1] for x in level_r_roots[:4]]}")
 
-    return found_urls
+    return []
 
 def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
     if hpa is None:
