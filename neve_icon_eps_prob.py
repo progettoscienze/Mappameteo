@@ -469,8 +469,8 @@ def build_eps_panel(cfg):
     plt.close(fig)
     print("Salvata:", cfg["out"])
 
-for cfg in CONFIGS:
-    build_eps_panel(cfg)
+# for cfg in CONFIGS:
+#     build_eps_panel(cfg)
 
 FROST_THRESHOLDS_C = [2, 0, -2, -4, -6, -9, -12, -15, -18, -20]
 FROST_STEPS = [12, 24, 36, 48]
