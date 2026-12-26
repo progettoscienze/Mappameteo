@@ -1198,6 +1198,8 @@ ISO_COLORS_500 = {
     -40: "#581c87",
     -50: "#311042",
 }
+PRESSURE_DIR_CACHE = {}
+PRESSURE_LOGGED = set()
 
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
     step_names = {
