@@ -1200,43 +1200,62 @@ ISO_COLORS_500 = {
 }
 
 PRESSURE_DIR_CACHE = {}
+PRESSURE_LOGGED = set()
 
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
-    step_file = f"PT{step_h:03d}H00M.grib2"
+    step_names = {f"PT{step_h:03d}H00M.grib2", f"PT{step_h:02d}H00M.grib2", f"PT{step_h:03d}H.grib2"}
     cache_key = (model, run_dir, hpa)
-    if cache_key in PRESSURE_DIR_CACHE:
-        return [f"{d}/{step_file}" for d in PRESSURE_DIR_CACHE[cache_key]]
+        if cache_key in PRESSURE_DIR_CACHE:
+        base_dirs, fmt_template = PRESSURE_DIR_CACHE[cache_key]
+        cur_step = f"PT{step_h:03d}H00M.grib2" if "00M" in fmt_template else fmt_template
+        return [f"{d}/{cur_step}" for d in base_dirs]
 
-    r_base = f"{BASE_DWD}/v1/m/{model}/p/T/r/{run_dir}"
+    p_root = f"{BASE_DWD}/v1/m/{model}/p"
+    r_base = f"{p_root}/T/r/{run_dir}"
     pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
     queue = [(r_base, 0)]
     visited = set()
-    matched_dirs = []
-    generic_member_dirs = []
+    matched_dirs = {}
+    generic_dirs = {}
+    first_sample = None
 
     while queue:
         cur, depth = queue.pop(0)
-        if cur in visited or depth > 6:
+        if cur in visited or depth > 7:
             continue
         visited.add(cur)
         dirs, files = list_entries(f"{cur}/", HEADERS)
-        rel = cur[len(r_base):]
-        if any(f.endswith(".grib2") for f in files):
-            if pat_hpa.search(rel):
-                matched_dirs.append(cur)
+        gfiles = [f for f in files if f.endswith(".grib2") or f.endswith(".grib2.bz2")]
+        if gfiles:
+            if first_sample is None:
+                first_sample = f"{cur}/{gfiles[0]}"
+            step_hit = next((f for f in gfiles if f in step_names), gfiles[0])
+            rel = cur[len(r_base):]
+            if pat_hpa.search(rel) or pat_hpa.search(step_hit):
+                matched_dirs[cur] = step_hit
             else:
-                generic_member_dirs.append(cur)
+                generic_dirs[cur] = step_hit
             continue
         for d in sorted(dirs):
             queue.append((f"{cur}/{d}", depth + 1))
 
-    chosen = sorted(set(matched_dirs)) if matched_dirs else sorted(set(generic_member_dirs))
-    if chosen:
-        PRESSURE_DIR_CACHE[cache_key] = chosen
-        print(f"[{model}] {hpa} hPa: {len(chosen)} cartelle (es: {chosen[0]})")
-        return [f"{d}/{step_file}" for d in chosen]
+    if (model, run_dir) not in PRESSURE_LOGGED:
+        PRESSURE_LOGGED.add((model, run_dir))
+        print(f"[{model}] Primo file reale sotto p/T/r/{run_dir}: {first_sample}")
 
-    print(f"[{model}] Nessun file trovato sotto {r_base}")
+    chosen = matched_dirs if matched_dirs else generic_dirs
+    if chosen:
+        sample_step = next(iter(chosen.values()))
+        # Sostituisce l'ora del file campione con lo step richiesto mantenendo lo stesso formato
+        if "00M" in sample_step:
+            fmt_step = f"PT{step_h:03d}H00M.grib2"
+        else:
+            fmt_step = sample_step
+        dirs_sorted = sorted(chosen.keys())
+        PRESSURE_DIR_CACHE[cache_key] = (dirs_sorted, fmt_step)
+        print(f"[{model}] {hpa} hPa: {len(dirs_sorted)} cartelle -> {dirs_sorted[0]}/{fmt_step}")
+        return [f"{d}/{fmt_step}" for d in dirs_sorted]
+
     return []
 
 def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
