@@ -1076,3 +1076,91 @@ def build_snow_windows_panel(cfg):
 
 for cfg in CONFIGS:
     build_snow_windows_panel(cfg)
+
+def save_single_prob_map(cfg, lons, lats, prob_pct, fname, title_line, cbar_label):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+    fig_s = plt.figure(figsize=(8.6, 6.4), dpi=130, facecolor="#ffffff")
+    ax_s = plt.axes(projection=ccrs.PlateCarree())
+    ax_s.set_facecolor("#ffffff")
+    ax_s.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+    ax_s.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+    ax_s.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+    ax_s.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
+    ax_s.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#334155", zorder=5)
+    ax_s.add_feature(cfeature.BORDERS, linewidth=0.65, edgecolor="#475569", zorder=5)
+    ax_s.add_feature(
+        cfeature.STATES.with_scale("10m"),
+        linewidth=0.3,
+        edgecolor="#94a3b8",
+        linestyle=":",
+        zorder=4,
+    )
+    cf_s = ax_s.contourf(
+        lons, lats, masked,
+        levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
+        alpha=0.85, zorder=3,
+    )
+    for nome, lo, la in cfg["cities"]:
+        ax_s.plot(lo, la, "o", color="#0f172a", markersize=2.8, zorder=7)
+        lbl_s = ax_s.text(lo + 0.08, la + 0.05, nome, fontsize=6.8, fontweight="bold", color="#0f172a", zorder=8)
+        lbl_s.set_path_effects(stroke_lbl)
+    cbar_s = fig_s.colorbar(cf_s, ax=ax_s, orientation="horizontal", pad=0.04, aspect=36, shrink=0.82)
+    cbar_s.set_ticks(PROB_LEVELS)
+    cbar_s.set_label(cbar_label, fontsize=9, fontweight="bold")
+    ax_s.set_title(title_line, fontsize=10.5, fontweight="bold", pad=10)
+    fig_s.savefig(fname, bbox_inches="tight", facecolor="#ffffff", pil_kwargs={"compress_level": 6})
+    plt.close(fig_s)
+
+def export_extra_single_maps(cfg):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    model = cfg["model"]
+    area_tag = "icond2_nord" if "d2" in model else "iconeu_centrosud"
+    run_dt = find_latest_run(model, FXX)
+    run_str = run_dt.strftime("%Y-%m-%d %H:00")
+    valid_str = (run_dt + datetime.timedelta(hours=FXX)).strftime("%Y-%m-%d %H:00")
+
+    tmin_stack = None
+    lons = lats = None
+    for step in FROST_STEPS:
+        lons, lats, t2m_k = load_eps_field(model, run_dt, "t_2m", step, lon_min, lon_max, lat_min, lat_max)
+        t2m_c = t2m_k - 273.15
+        tmin_stack = t2m_c if tmin_stack is None else np.minimum(tmin_stack[: t2m_c.shape[0]], t2m_c[: tmin_stack.shape[0]])
+    for thr in FROST_THRESHOLDS_C:
+        prob_pct = np.mean(tmin_stack <= thr, axis=0) * 100.0
+        save_single_prob_map(
+            cfg, lons, lats, prob_pct,
+            f"mappa_prob_gelo_singola_{area_tag}_48h_{thr}C.png",
+            f"https://progettoscienze.com  |  {cfg['area_title']}\nGelo T2m ≤ {thr} °C entro +{FXX}h (fino {valid_str}) · Run {run_str} UTC",
+            f"Probabilità ensemble (% su {tmin_stack.shape[0]} membri)",
+        )
+
+    lons, lats, tot_prec = load_eps_field(model, run_dt, "tot_prec", FXX, lon_min, lon_max, lat_min, lat_max)
+    tot_prec = np.clip(tot_prec, 0.0, None)
+    for thr in PREC_THRESHOLDS_MM:
+        prob_pct = np.mean(tot_prec >= thr, axis=0) * 100.0
+        save_single_prob_map(
+            cfg, lons, lats, prob_pct,
+            f"mappa_prob_pioggia_singola_{area_tag}_48h_{thr}mm.png",
+            f"https://progettoscienze.com  |  {cfg['area_title']}\nPioggia ≥ {thr} mm in 0–{FXX}h (fino {valid_str}) · Run {run_str} UTC",
+            f"Probabilità ensemble (% su {tot_prec.shape[0]} membri)",
+        )
+
+    vmax_stack = None
+    for step in GUST_STEPS:
+        lons, lats, vmax_ms = load_eps_field(model, run_dt, "vmax_10m", step, lon_min, lon_max, lat_min, lat_max)
+        vmax_kmh = np.clip(vmax_ms * 3.6, 0.0, None)
+        vmax_stack = vmax_kmh if vmax_stack is None else np.maximum(vmax_stack[: vmax_kmh.shape[0]], vmax_kmh[: vmax_stack.shape[0]])
+    for thr in GUST_THRESHOLDS_KMH:
+        prob_pct = np.mean(vmax_stack >= thr, axis=0) * 100.0
+        save_single_prob_map(
+            cfg, lons, lats, prob_pct,
+            f"mappa_prob_raffiche_singola_{area_tag}_48h_{thr}kmh.png",
+            f"https://progettoscienze.com  |  {cfg['area_title']}\nRaffiche ≥ {thr} km/h entro +{FXX}h (fino {valid_str}) · Run {run_str} UTC",
+            f"Probabilità ensemble (% su {vmax_stack.shape[0]} membri)",
+        )
+
+for cfg in CONFIGS:
+    export_extra_single_maps(cfg)
+
