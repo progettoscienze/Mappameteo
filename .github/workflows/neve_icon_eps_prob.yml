@@ -114,7 +114,44 @@ jobs:
         with:
           path: ~/.local/share/cartopy
           key: cartopy-ne-10m-v1
-
+      - name: Test rapido quote 950/850/500 hPa
+        if: steps.check_run.outputs.changed == 'true'
+        shell: bash -el {0}
+        run: |
+          conda run -n meteo-eps python - <<'EOF'
+          import datetime, os, re, tempfile
+          import eccodes, requests
+          base = "https://" + "opendata.dwd.de" + "/weather/nwp/v1/m/icon-d2-eps/p/T/lvt1/100"
+          def dirs(u):
+              r = requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+              r.raise_for_status()
+              return [x.rstrip("/") for x in re.findall(r'href="([^"/]+/)"', r.text) if not x.startswith(".")]
+          sub = dirs(f"{base}/")
+          print("Sottocartelle lvt1/100/:", sub[:10])
+          lvl_base = f"{base}/{sub[0]}" if sub and not re.match(r"^\d+$", sub[0]) else base
+          avail = dirs(f"{lvl_base}/")
+          print("Livelli disponibili (primi 20):", avail[:20])
+          for hpa in (950, 850, 500):
+              tok = next((x for x in avail if x in (str(hpa * 100), str(hpa))), None)
+              assert tok, f"Livello {hpa} hPa assente in {lvl_base}/"
+              runs = sorted(dirs(f"{lvl_base}/{tok}/r/"), reverse=True)
+              rd = runs[0]
+              mems = sorted(dirs(f"{lvl_base}/{tok}/r/{rd}/e/"))
+              url = f"{lvl_base}/{tok}/r/{rd}/e/{mems[0]}/s/PT001H00M.grib2"
+              rr = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+              rr.raise_for_status()
+              fd, p = tempfile.mkstemp(suffix=".grib2")
+              try:
+                  with os.fdopen(fd, "wb") as f:
+                      f.write(rr.content)
+                  with open(p, "rb") as f:
+                      gid = eccodes.codes_grib_new_from_file(f)
+                      vals = eccodes.codes_get_values(gid)
+                      eccodes.codes_release(gid)
+              finally:
+                  os.remove(p)
+              print(f"OK {hpa} hPa ({tok}): {len(mems)} membri, {vals.size} punti, min={vals.min()-273.15:.1f}C max={vals.max()-273.15:.1f}C")
+          EOF
       - name: Genera pannelli ensemble ICON-D2-EPS e ICON-EU-EPS
         if: steps.check_run.outputs.changed == 'true'
         shell: bash -el {0}
