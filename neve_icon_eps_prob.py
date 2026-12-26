@@ -1209,32 +1209,26 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
         cur_step = f"PT{step_h:03d}H00M.grib2" if "00M" in fmt_template else fmt_template
         return [f"{d}/{cur_step}" for d in base_dirs]
 
-    t_root = f"{BASE_DWD}/v1/m/{model}/p/T"
-    lvt_root = f"{t_root}/lvt1"
+    iso_root = f"{BASE_DWD}/v1/m/{model}/p/T/lvt1/100"
     pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
 
-    # Trova tutte le cartelle r/ sotto p/T/lvt1/ che corrispondono alla quota richiesta
     level_r_roots = []
-    queue = [(lvt_root, 0)]
+    queue = [(iso_root, 0)]
     visited = set()
-    seen_lvt = []
     while queue:
         cur, depth = queue.pop(0)
         if cur in visited or depth > 4:
             continue
         visited.add(cur)
         dirs, _ = list_entries(f"{cur}/", HEADERS)
-        if not seen_lvt and dirs:
-            seen_lvt = dirs[:12]
-        rel = cur[len(lvt_root):]
-        if "r" in dirs and (not rel or pat_hpa.search(rel)):
+        rel = cur[len(iso_root):]
+        if "r" in dirs:
             level_r_roots.append((bool(pat_hpa.search(rel)), f"{cur}/r"))
             continue
         for d in sorted(dirs):
-            if pat_hpa.search(d) or not d.isdigit():
+            if d in ("lvl1", "l") or pat_hpa.search(d) or not d.isdigit():
                 queue.append((f"{cur}/{d}", depth + 1))
 
-    # Dà priorità alle cartelle che contengono esplicitamente 950/850/500 (o 95000/85000/50000)
     level_r_roots.sort(key=lambda item: item[0], reverse=True)
 
     for _, r_root in level_r_roots:
@@ -1257,11 +1251,7 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
                 print(f"[{model}] {hpa} hPa: {len(dirs_sorted)} membri -> {dirs_sorted[0]}/{fmt_step}")
                 return [f"{d}/{fmt_step}" for d in dirs_sorted]
 
-    if (model, run_dir) not in PRESSURE_LOGGED:
-        PRESSURE_LOGGED.add((model, run_dir))
-        print(f"[{model}] lvt1 dirs={seen_lvt} | r_roots={[x[1] for x in level_r_roots[:4]]}")
-
-    return []
+    raise RuntimeError(f"[{model}] Percorso non trovato sotto {iso_root} per {hpa} hPa (r_roots={level_r_roots[:4]})")
 
 def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat_max):
     if hpa is None:
