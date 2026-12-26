@@ -1199,11 +1199,12 @@ ISO_COLORS_500 = {
     -50: "#311042",
 }
 
-PRESSURE_DIR_CACHE = {}
-PRESSURE_LOGGED = set()
-
 def _find_pressure_step_urls(model, run_dir, hpa, step_h):
-    step_names = {f"PT{step_h:03d}H00M.grib2", f"PT{step_h:02d}H00M.grib2", f"PT{step_h:03d}H.grib2"}
+    step_names = {
+        f"PT{step_h:03d}H00M.grib2",
+        f"PT{step_h:02d}H00M.grib2",
+        f"PT{step_h:03d}H.grib2",
+    }
     cache_key = (model, run_dir, hpa)
     if cache_key in PRESSURE_DIR_CACHE:
         base_dirs, fmt_template = PRESSURE_DIR_CACHE[cache_key]
@@ -1211,46 +1212,60 @@ def _find_pressure_step_urls(model, run_dir, hpa, step_h):
         return [f"{d}/{cur_step}" for d in base_dirs]
 
     p_root = f"{BASE_DWD}/v1/m/{model}/p"
-    r_base = f"{p_root}/T/r/{run_dir}"
+    all_params, _ = list_entries(f"{p_root}/", HEADERS)
+    t_params = [
+        p for p in all_params
+        if p.upper() in ("T", "T_PL", "TEMP") or (p.upper().startswith("T_") and "2M" not in p.upper() and "SO" not in p.upper() and "MAX" not in p.upper() and "MIN" not in p.upper() and "SNOW" not in p.upper())
+    ]
+    if "T" in all_params and "T" not in t_params:
+        t_params.insert(0, "T")
+
     pat_hpa = re.compile(rf"(?<!\d)({hpa}00|{hpa})(?!\d)")
-    queue = [(r_base, 0)]
-    visited = set()
     matched_dirs = {}
     generic_dirs = {}
     first_sample = None
 
-    while queue:
-        cur, depth = queue.pop(0)
-        if cur in visited or depth > 7:
-            continue
-        visited.add(cur)
-        dirs, files = list_entries(f"{cur}/", HEADERS)
-        gfiles = [f for f in files if f.endswith(".grib2") or f.endswith(".grib2.bz2")]
-        if gfiles:
-            if first_sample is None:
-                first_sample = f"{cur}/{gfiles[0]}"
-            step_hit = next((f for f in gfiles if f in step_names), gfiles[0])
-            rel = cur[len(r_base):]
-            if pat_hpa.search(rel) or pat_hpa.search(step_hit):
-                matched_dirs[cur] = step_hit
-            else:
-                generic_dirs[cur] = step_hit
-            continue
-        for d in sorted(dirs):
-            queue.append((f"{cur}/{d}", depth + 1))
+    for param in t_params:
+        r_root = f"{p_root}/{param}/r"
+        r_dirs, _ = list_entries(f"{r_root}/", HEADERS)
+        cand_runs = [run_dir] if run_dir in r_dirs else []
+        cand_runs += [rd for rd in sorted(r_dirs, reverse=True)[:3] if rd not in cand_runs]
+        for rd in cand_runs:
+            r_base = f"{r_root}/{rd}"
+            queue = [(r_base, 0)]
+            visited = set()
+            while queue:
+                cur, depth = queue.pop(0)
+                if cur in visited or depth > 7:
+                    continue
+                visited.add(cur)
+                dirs, files = list_entries(f"{cur}/", HEADERS)
+                gfiles = [f for f in files if f.endswith(".grib2") or f.endswith(".grib2.bz2")]
+                if gfiles:
+                    if first_sample is None:
+                        first_sample = f"{cur}/{gfiles[0]}"
+                    step_hit = next((f for f in gfiles if f in step_names), gfiles[0])
+                    rel = cur[len(r_base):]
+                    if pat_hpa.search(rel) or pat_hpa.search(step_hit):
+                        matched_dirs[cur] = step_hit
+                    else:
+                        generic_dirs[cur] = step_hit
+                    continue
+                for d in sorted(dirs):
+                    queue.append((f"{cur}/{d}", depth + 1))
+            if matched_dirs or generic_dirs:
+                break
+        if matched_dirs or generic_dirs:
+            break
 
     if (model, run_dir) not in PRESSURE_LOGGED:
         PRESSURE_LOGGED.add((model, run_dir))
-        print(f"[{model}] Primo file reale sotto p/T/r/{run_dir}: {first_sample}")
+        print(f"[{model}] Parametri T={t_params} | Primo file reale: {first_sample}")
 
     chosen = matched_dirs if matched_dirs else generic_dirs
     if chosen:
         sample_step = next(iter(chosen.values()))
-        # Sostituisce l'ora del file campione con lo step richiesto mantenendo lo stesso formato
-        if "00M" in sample_step:
-            fmt_step = f"PT{step_h:03d}H00M.grib2"
-        else:
-            fmt_step = sample_step
+        fmt_step = f"PT{step_h:03d}H00M.grib2" if "00M" in sample_step else sample_step
         dirs_sorted = sorted(chosen.keys())
         PRESSURE_DIR_CACHE[cache_key] = (dirs_sorted, fmt_step)
         print(f"[{model}] {hpa} hPa: {len(dirs_sorted)} cartelle -> {dirs_sorted[0]}/{fmt_step}")
