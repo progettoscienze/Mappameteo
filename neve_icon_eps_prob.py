@@ -1252,8 +1252,8 @@ def _load_temp_mean_c(model, run_dt, hpa, step_h, lon_min, lon_max, lat_min, lat
     if not urls:
         return None, None, None
     with ThreadPoolExecutor(max_workers=4) as ex:
-        results = list(
-            ex.map(lambda u: _download_one_member(u, lon_min, lon_max, lat_min, lat_max), urls)
+                results = list(
+            ex.map(lambda u: _download_one_member(u, lon_min, lon_max, lat_min, lat_max, target_hpa=hpa), urls)
         )
     lons, lats = results[0][0], results[0][1]
     stack_k = np.stack([item[2] for item in results], axis=0)
