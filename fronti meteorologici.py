@@ -35,8 +35,8 @@ except ImportError:
     HAS_METPY = False
 
 
-DOMINIO_LON = (-72.0, 42.0)   # Dal Labrador/Groenlandia occidentale agli Urali/Egeo
-DOMINIO_LAT = (32.0, 78.0)    # Dal Nord Africa/Azzorre alla Groenlandia settentrionale
+DOMINIO_LON = (-72.0, 42.0)
+DOMINIO_LAT = (32.0, 78.0)
 SCADENZE = [
     (0, "Analisi (T + 00 h)"),
     (24, "Previsione a 24 ore (T + 24 h)"),
@@ -45,15 +45,6 @@ SCADENZE = [
 
 
 def carica_dataset_netcdf(percorso_nc):
-    """
-    Carica un file NetCDF con coordinate (time, lat, lon) e variabili:
-      - t850 (°C o K)
-      - rh850 (%)
-      - u850, v850 (m/s)
-      - mslp (hPa o Pa)
-      - u10, v10 (m/s)
-    Restituisce (lon, lat, dizionario_scadenze) con chiavi 0, 24, 48.
-    """
     import xarray as xr
 
     ds = xr.open_dataset(percorso_nc)
@@ -99,10 +90,6 @@ def carica_dataset_netcdf(percorso_nc):
 
 
 def genera_campi_sintetici(dlon=0.5, dlat=0.5):
-    """
-    Genera campi sinottici invernali realistici su Nord Atlantico, Labrador,
-    Groenlandia ed Europa per T+00h, T+24h e T+48h (usato se manca un NetCDF reale).
-    """
     lon = np.arange(DOMINIO_LON[0], DOMINIO_LON[1] + dlon / 2, dlon)
     lat = np.arange(DOMINIO_LAT[0], DOMINIO_LAT[1] + dlat / 2, dlat)
     LON, LAT = np.meshgrid(lon, lat)
@@ -133,15 +120,9 @@ def genera_campi_sintetici(dlon=0.5, dlat=0.5):
             + 14.0 * np.exp(-dhg)
         )
 
-        onda_1 = 6.5 * np.exp(-((LON - (lon_l1 + 6.0)) / 14.0) ** 2) * np.exp(
-            -((LAT - 52.0) / 13.0) ** 2
-        )
-        salto_freddo_1 = -6.5 * np.tanh((LON - (lon_l1 - 4.0) + 0.45 * (LAT - 54.0)) / 4.2) * np.exp(
-            -((LAT - 49.0) / 15.0) ** 2
-        )
-        salto_freddo_2 = -5.5 * np.tanh((LON - (lon_l2 - 2.0) + 0.40 * (LAT - 53.0)) / 4.0) * np.exp(
-            -((LAT - 53.0) / 11.0) ** 2
-        )
+        onda_1 = 6.5 * np.exp(-((LON - (lon_l1 + 6.0)) / 14.0) ** 2) * np.exp(-((LAT - 52.0) / 13.0) ** 2)
+        salto_freddo_1 = -6.5 * np.tanh((LON - (lon_l1 - 4.0) + 0.45 * (LAT - 54.0)) / 4.2) * np.exp(-((LAT - 49.0) / 15.0) ** 2)
+        salto_freddo_2 = -5.5 * np.tanh((LON - (lon_l2 - 2.0) + 0.40 * (LAT - 53.0)) / 4.0) * np.exp(-((LAT - 53.0) / 11.0) ** 2)
         T_850 = 10.0 - 0.56 * (LAT - 35.0) + onda_1 + salto_freddo_1 + salto_freddo_2
 
         RH_850 = np.clip(
@@ -185,7 +166,6 @@ def genera_campi_sintetici(dlon=0.5, dlat=0.5):
 
 
 def calcola_theta_e_850(T_850, RH_850):
-    """Calcola la temperatura potenziale equivalente (K) a 850 hPa."""
     if HAS_METPY:
         p = 850.0 * units.hPa
         T = T_850 * units.degC
@@ -200,12 +180,7 @@ def calcola_theta_e_850(T_850, RH_850):
     return theta * np.exp((2.5e6 * r) / (1004.0 * T_k))
 
 
-def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850,
-                          sigma=3.0, soglia_grad=1.4e-5, soglia_v=1.5):
-    """
-    Applica il Thermal Front Parameter (TFP) di Hewson (1998) e restituisce una
-    lista di tuple (tipo, segment_xy) con tipo in {'freddo', 'caldo', 'stazionario'}.
-    """
+def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, sigma=3.0, soglia_grad=1.4e-5, soglia_v=1.5):
     LON, LAT = np.meshgrid(lon, lat)
     theta_e = calcola_theta_e_850(T_850, RH_850)
     tau = gaussian_filter(theta_e, sigma=sigma)
@@ -254,15 +229,11 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850,
 
 
 def disegna_pannello(ax, lon, lat, campo, titolo):
-    """Disegna MSLP, isoterme a 850 hPa, vettori del vento al suolo e fronti."""
     trasformazione = ccrs.PlateCarree() if HAS_CARTOPY else None
     kw_proj = {"transform": trasformazione} if HAS_CARTOPY else {}
 
     if HAS_CARTOPY:
-        ax.set_extent(
-            [DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]],
-            crs=trasformazione,
-        )
+        ax.set_extent([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]], crs=trasformazione)
         ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f2efe9", edgecolor="none", zorder=0)
         ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#e4eef7", edgecolor="none", zorder=0)
         ax.add_feature(cfeature.COASTLINE.with_scale("50m"), linewidth=0.65, edgecolor="#4a4a4a", zorder=2)
@@ -278,4 +249,62 @@ def disegna_pannello(ax, lon, lat, campo, titolo):
         ax.set_ylabel("Latitudine (°)")
 
     livelli_t = np.arange(-32, 28, 4)
-    cs_t = ax.contour(
+    colori_t = ["#b2182b" if lv > 0 else ("#111111" if lv == 0 else "#2166ac") for lv in livelli_t]
+    spessori_t = [1.4 if lv == 0 else 0.75 for lv in livelli_t]
+    cs_t = ax.contour(lon, lat, campo["T_850"], levels=livelli_t, colors=colori_t, linewidths=spessori_t, linestyles="--", alpha=0.85, zorder=3, **kw_proj)
+    ax.clabel(cs_t, fmt="%d°C", fontsize=6.5, inline=True)
+
+    mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.0)
+    livelli_p = np.arange(940, 1052, 4)
+    cs_p = ax.contour(lon, lat, mslp_smooth, levels=livelli_p, colors="#2b2b2b", linewidths=0.95, zorder=4, **kw_proj)
+    ax.clabel(cs_p, fmt="%d", fontsize=7, inline=True)
+
+    passo_lon = max(1, len(lon) // 26)
+    passo_lat = max(1, len(lat) // 18)
+    LON, LAT = np.meshgrid(lon, lat)
+    ax.quiver(LON[::passo_lat, ::passo_lon], LAT[::passo_lat, ::passo_lon], campo["u_10"][::passo_lat, ::passo_lon], campo["v_10"][::passo_lat, ::passo_lon], color="#3b4d5e", scale=360.0, width=0.0022, headwidth=3.6, alpha=0.72, zorder=5, **kw_proj)
+
+    fronti = rileva_linee_frontali(lon, lat, campo["T_850"], campo["RH_850"], campo["u_850"], campo["v_850"])
+    for tipo, seg in fronti:
+        if tipo == "freddo":
+            effetti = [ColdFront(size=6, spacing=1.6)] if HAS_METPY else None
+            ax.plot(seg[:, 0], seg[:, 1], color="#0044cc", linewidth=2.0, path_effects=effetti, zorder=6, **kw_proj)
+        elif tipo == "caldo":
+            effetti = [WarmFront(size=6, spacing=1.6)] if HAS_METPY else None
+            ax.plot(seg[:, 0], seg[:, 1], color="#cc1111", linewidth=2.0, path_effects=effetti, zorder=6, **kw_proj)
+        else:
+            effetti = [StationaryFront(size=6, spacing=1.6)] if HAS_METPY else None
+            ax.plot(seg[:, 0], seg[:, 1], color="#6a3d9a", linewidth=1.8, path_effects=effetti, zorder=6, **kw_proj)
+
+    ax.set_title(titolo, fontsize=11, fontweight="bold", pad=8)
+
+
+def genera_tre_mappe(percorso_nc=None, cartella_output="mappe_fronti"):
+    out = Path(cartella_output)
+    out.mkdir(parents=True, exist_ok=True)
+
+    if percorso_nc is not None and Path(percorso_nc).exists():
+        lon, lat, dati = carica_dataset_netcdf(percorso_nc)
+    else:
+        lon, lat, dati = genera_campi_sintetici()
+
+    proiezione = ccrs.LambertConformal(central_longitude=-15.0, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
+
+    for ore, etichetta in SCADENZE:
+        fig, ax = plt.subplots(figsize=(11, 7), dpi=160, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+        disegna_pannello(ax, lon, lat, dati[ore], f"Nord Atlantico, Groenlandia, Labrador ed Europa — {etichetta}")
+        fig.tight_layout()
+        fig.savefig(out / f"fronti_t{ore:02d}h.png", dpi=160)
+        plt.close(fig)
+
+    fig, assi = plt.subplots(1, 3, figsize=(21, 6.2), dpi=150, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+    for ax, (ore, etichetta) in zip(assi, SCADENZE):
+        disegna_pannello(ax, lon, lat, dati[ore], etichetta)
+    fig.suptitle("Fronti meteorologici, MSLP (hPa), vento a 10 m e isoterme a 850 hPa (°C)", fontsize=13, fontweight="bold", y=0.98)
+    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    fig.savefig(out / "fronti_analisi_24h_48h.png", dpi=150)
+    plt.close(fig)
+
+
+if __name__ == "__main__":
+    genera_tre_mappe()
