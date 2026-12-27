@@ -3,21 +3,22 @@ Carta sinottica automatica su dati REALI GFS (AWS S3 0.25°, NOAA NOMADS 0.50°,
   - Nessun dato sintetico: se tutte le sorgenti reali falliscono termina con exit code != 0.
   - Dominio visibile: Mare del Labrador, Groenlandia, Nord Atlantico, Europa fino agli Urali
     (-72°W .. 68°E, 30°N .. 78°N), con griglia scaricata molto più ampia (-105°W .. 105°E,
-    12°N .. 88°N) così le isobare MSLP (ogni 4 hPa) non si interrompono MAI in nessuna zona
-    remota (Groenlandia settentrionale, Artico, Labrador sud-occidentale, Russia/Urali).
+    12°N .. 88°N) così le isobare MSLP (ogni 4 hPa) coprono tutta la mappa senza buchi.
   - Isoterme a 850 hPa a passo 10 °C (-30, -20, -10, 0, +10, +20, +30 °C) con scala di colori
-    degradanti dal viola-blu intenso (-30 °C) al rosso scuro (+30 °C), ben leggibili.
+    degradanti dal viola-indaco (-30 °C) al rosso cupo (+30 °C).
   - Barbe del vento al suolo (10 m) in nodi, bianche con contorno scuro sottile e più spesse.
-  - Fronti calibrati sul modello sinottico Met Office (analisi 12 UTC 27/12/2026):
-      * Classificazione fisica basata sull'avvezione termica di theta_e a 850 hPa:
-          A_theta = -(u_850 * d(theta_e)/dx + v_850 * d(theta_e)/dy)
-        (A_theta < 0 => aria fredda sostituisce aria calda => FRONTE FREDDO;
-         A_theta > 0 => aria calda sostituisce aria fredda => FRONTE CALDO)
-      * Fronte occluso (magenta) solo attorno ai minimi profondi (< 1004 hPa) lungo la cresta
-        calda (TROWAL, laplaciano negativo di theta_e).
-      * Filtro anticiclonico (MSLP < 1030 hPa, salvo fronti deboli/caldi sul bordo settentrionale
-        degli anticicloni) e vorticità relativa a 850 hPa per evitare falsi fronti dentro i
-        nuclei di alta pressione o sull'orografia della Groenlandia.
+  - Fronti calibrati sul modello sinottico Met Office:
+      * Estrazione lungo il massimo della fascia baroclina tramite il campo scalare TFP di Hewson
+        (senza l'errore di segno che azzerava la maschera in v6: sul bordo caldo lungo +grad(theta_e)
+        il gradiente |grad(theta_e)| decresce, quindi tfp = -grad(|grad(theta_e)|) . n > 0 e la
+        cresta sta lungo l'isolinea tfp = soglia positiva, non sullo zero di (loc & tfp > 0)).
+      * Classificazione fisica tramite avvezione termica di theta_e a 850 hPa:
+          vn = u_850 * nx + v_850 * ny
+          vn > +soglia_v  => aria fredda avanza verso aria calda => FRONTE FREDDO (blu + triangoli)
+          vn < -soglia_v  => aria calda avanza verso aria fredda => FRONTE CALDO (rosso + semicerchi)
+          |vn| <= soglia_v => FRONTE STAZIONARIO
+      * Occlusione (magenta + triangoli e semicerchi alternati) attorno ai minimi profondi
+        (< 1004 hPa) lungo la cresta calda in quota (TROWAL, laplaciano negativo di theta_e).
 """
 
 from datetime import datetime, timedelta, timezone
@@ -52,7 +53,6 @@ except ImportError:
 DOMINIO_LON = (-72.0, 68.0)
 DOMINIO_LAT = (30.0, 78.0)
 
-# Margine amplissimo per avere isobare continue anche negli angoli della proiezione conica di Lambert
 FETCH_LON = (-105.0, 105.0)
 FETCH_LAT = (12.0, 88.0)
 
@@ -63,16 +63,15 @@ SCADENZE = [
 ]
 MS_TO_KNOTS = 1.9438444924
 
-# Isoterme richieste a 850 hPa con colori degradanti dal freddo intenso (-30) al caldo intenso (+30)
 ISOTERME_LIVELLI = [-30, -20, -10, 0, 10, 20, 30]
 ISOTERME_COLORI = {
-    -30: "#311b92",  # viola-indaco molto freddo
-    -20: "#1565c0",  # blu intenso
-    -10: "#29b6f6",  # azzurro freddo
-    0: "#1b263b",    # blu-ardesia scuro (zero termico)
-    10: "#f59e0b",   # ambra-arancio mite
-    20: "#ea580c",   # arancio-rosso caldo
-    30: "#991b1b",   # rosso cupo molto caldo
+    -30: "#311b92",
+    -20: "#1565c0",
+    -10: "#29b6f6",
+    0: "#1b263b",
+    10: "#f59e0b",
+    20: "#ea580c",
+    30: "#991b1b",
 }
 
 
@@ -425,7 +424,7 @@ def _orienta_simboli_metpy(seg, nx_m, ny_m, u_med, v_med, tipo):
     return seg
 
 
-def _filtro_maggioranza(etichette, finestra=11):
+def _filtro_maggioranza(etichette, finestra=9):
     n = len(etichette)
     half = finestra // 2
     out = list(etichette)
@@ -435,19 +434,11 @@ def _filtro_maggioranza(etichette, finestra=11):
     return out
 
 
-def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigma=3.8, soglia_v=1.3):
+def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigma=3.5, soglia_v=1.2):
     """
-    Rilevamento frontale calibrato sul modello sinottico Met Office:
-      - Zero-crossing di loc = grad(|grad(theta_e)|) . s sul bordo caldo della fascia baroclina
-        (evita i doppi contorni chiusi generati dal taglio fisso su TFP).
-      - Separazione fisica tramite avvezione di theta_e (vn = v . grad(theta_e)/|grad(theta_e)|):
-          * vn > +soglia_v  => aria fredda avanza verso aria calda => FRONTE FREDDO
-          * vn < -soglia_v  => aria calda avanza verso aria fredda => FRONTE CALDO
-          * |vn| <= soglia_v => FRONTE STAZIONARIO
-      - Occlusioni (magenta) riservate ai rami avvolti attorno a minimi depressionari (< 1004 hPa)
-        dove il laplaciano di theta_e è fortemente negativo (lingua calda in quota / TROWAL).
-      - Esclusione dei falsi fronti sull'altopiano interno della Groenlandia e nei nuclei
-        anticiclonici stabili (> 1034 hPa con vorticità negativa).
+    Estrae i fronti lungo il bordo caldo della fascia baroclina di theta_e a 850 hPa
+    combinando |grad(theta_e)| e TFP di Hewson in un indice frontale continuo
+    (senza la condizione contraddittoria tfp > 0 & loc == 0 che in v6 azzerava i contorni).
     """
     LON, LAT = np.meshgrid(lon, lat)
     theta_e = calcola_theta_e_850(T_850, RH_850)
@@ -472,30 +463,25 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
 
     # TFP di Hewson (> 0 sul bordo caldo della zona frontale)
     tfp = -(dmag_dx * nx + dmag_dy * ny)
+    tfp_s = gaussian_filter(tfp, sigma=1.4)
 
-    # Equazione di cresta del gradiente: grad(|grad(tau)|) . s = 0
-    norm_dmag = np.hypot(dmag_dx, dmag_dy) + 1e-12
-    sx, sy = dmag_dx / norm_dmag, dmag_dy / norm_dmag
-    d2_dy, d2_dx = np.gradient(mag_grad)
-    loc = (d2_dx / dlon_m) * sx + (d2_dy / dlat_m) * sy
-    loc = gaussian_filter(loc, sigma=1.2)
-
+    # Laplaciano di tau (negativo sulla cresta calda TROWAL -> fronte occluso)
     d2x = np.gradient(dtau_dx, axis=1) / dlon_m
     d2y = np.gradient(dtau_dy, axis=0) / dlat_m
-    lap_tau = gaussian_filter(d2x + d2y, sigma=2.0)
+    lap_tau = gaussian_filter(d2x + d2y, sigma=1.8)
 
-    dv_dx = np.gradient(gaussian_filter(v_850, sigma=2.2), axis=1) / dlon_m
-    du_dy = np.gradient(gaussian_filter(u_850, sigma=2.2), axis=0) / dlat_m
+    # Vorticità relativa a 850 hPa
+    dv_dx = np.gradient(gaussian_filter(v_850, sigma=2.0), axis=1) / dlon_m
+    du_dy = np.gradient(gaussian_filter(u_850, sigma=2.0), axis=0) / dlat_m
     vort_850 = dv_dx - du_dy
 
     minimi_xy = []
     if mslp is not None:
         mslp_s = gaussian_filter(mslp, sigma=1.3)
-        min_mask = (mslp_s == minimum_filter(mslp_s, size=23)) & (mslp_s < 1005.0)
+        min_mask = (mslp_s == minimum_filter(mslp_s, size=23)) & (mslp_s < 1006.0)
         for iy, ix in zip(*np.where(min_mask)):
             minimi_xy.append((float(lon[ix]), float(lat[iy])))
 
-    # Maschera sinottica dentro la finestra utile (esclude l'altopiano ghiacciato interno della Groenlandia)
     in_finestra = (
         (LON >= DOMINIO_LON[0] - 2.0)
         & (LON <= DOMINIO_LON[1] + 2.0)
@@ -503,30 +489,34 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
         & (LAT <= DOMINIO_LAT[1] + 2.0)
     )
     groenlandia_interna = (LON > -52.0) & (LON < -26.0) & (LAT > 66.0) & (LAT < 77.5)
-    p_ok = np.ones_like(mag_grad, dtype=bool) if mslp is None else (mslp < 1038.0)
+    p_ok = np.ones_like(mag_grad, dtype=bool) if mslp is None else (mslp < 1040.0)
 
-    soglia_grad = max(1.15e-5, float(np.nanpercentile(mag_grad[in_finestra], 75)))
+    soglia_grad = max(9.5e-6, float(np.nanpercentile(mag_grad[in_finestra], 72)))
     maschera = (
         in_finestra
         & (~groenlandia_interna)
         & p_ok
         & (mag_grad > soglia_grad)
-        & (tfp > 0.0)
-        & (vort_850 > -1.2e-5)
+        & (vort_850 > -1.5e-5)
     )
-    loc_filtrato = np.where(maschera, loc, np.nan)
+
+    if not np.any(maschera):
+        return []
+
+    campo_tfp = np.where(maschera, tfp_s, np.nan)
+    livello_tfp = float(np.nanpercentile(np.abs(tfp_s[maschera]), 52))
 
     fig_tmp, ax_tmp = plt.subplots()
-    cs = ax_tmp.contour(lon, lat, loc_filtrato, levels=[0.0])
+    cs = ax_tmp.contour(lon, lat, campo_tfp, levels=[livello_tfp])
     segmenti_raw = cs.allsegs[0] if cs.allsegs else []
     plt.close(fig_tmp)
 
     fronti = []
     for seg in segmenti_raw:
-        if len(seg) < 11:
+        if len(seg) < 10:
             continue
         lunghezza_deg = float(np.sum(np.hypot(np.diff(seg[:, 0]), np.diff(seg[:, 1]))))
-        if lunghezza_deg < 5.0:
+        if lunghezza_deg < 4.5:
             continue
 
         etichette_raw = []
@@ -534,13 +524,11 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
             ix = int(np.clip(np.searchsorted(lon, px), 0, len(lon) - 1))
             iy = int(np.clip(np.searchsorted(lat, py), 0, len(lat) - 1))
             p_val = float(mslp[iy, ix]) if mslp is not None else 1013.0
-            vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 13.5 ** 2 for mx, my in minimi_xy)
+            vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 14.0 ** 2 for mx, my in minimi_xy)
 
-            if vicino_min and p_val < 1003.0 and lap_tau[iy, ix] < -1.1e-11:
+            if vicino_min and p_val < 1005.0 and lap_tau[iy, ix] < -8.0e-12:
                 etichette_raw.append("occluso")
             else:
-                # vn > 0 => il vento soffia dal freddo al caldo => fronte freddo
-                # vn < 0 => il vento soffia dal caldo al freddo => fronte caldo
                 vn = float(u_850[iy, ix] * nx[iy, ix] + v_850[iy, ix] * ny[iy, ix])
                 if vn > soglia_v:
                     etichette_raw.append("freddo")
@@ -549,17 +537,17 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
                 else:
                     etichette_raw.append("stazionario")
 
-        etichette = _filtro_maggioranza(etichette_raw, finestra=11)
+        etichette = _filtro_maggioranza(etichette_raw, finestra=9)
 
         inizio = 0
         for i in range(1, len(seg) + 1):
             if i == len(seg) or etichette[i] != etichette[inizio]:
                 tratto = seg[inizio:min(i + 1, len(seg))]
                 inizio = i
-                if len(tratto) < 8:
+                if len(tratto) < 7:
                     continue
                 l_tratto = float(np.sum(np.hypot(np.diff(tratto[:, 0]), np.diff(tratto[:, 1]))))
-                if l_tratto < 4.2:
+                if l_tratto < 3.8:
                     continue
                 tratto_smooth = _leviga_polilinea(tratto)
                 ix_arr = np.clip(np.searchsorted(lon, tratto_smooth[:, 0]), 0, len(lon) - 1)
@@ -571,6 +559,8 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
                 tipo_tratto = etichette[max(0, i - 1)]
                 tratto_orientato = _orienta_simboli_metpy(tratto_smooth, nx_m, ny_m, u_med, v_med, tipo_tratto)
                 fronti.append((tipo_tratto, tratto_orientato))
+
+    print(f"[INFO] Segmenti frontali tracciati: {len(fronti)}", flush=True)
     return fronti
 
 
@@ -633,7 +623,6 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
     trasformazione = ccrs.PlateCarree() if HAS_CARTOPY else None
     kw_proj = {"transform": trasformazione} if HAS_CARTOPY else {}
 
-    # Sfondo leggermente più contrastato (stile Met Office) così le barbe bianche risaltano subito
     if HAS_CARTOPY:
         ax.set_extent([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]], crs=trasformazione)
         ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#b8c4a4", edgecolor="none", zorder=0)
@@ -651,7 +640,6 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
         ax.set_xlabel("Longitudine (°)")
         ax.set_ylabel("Latitudine (°)")
 
-    # Isoterme a 850 hPa (-30, -20, -10, 0, +10, +20, +30 °C) con colori degradanti evidenziati
     t_smooth = gaussian_filter(campo["T_850"], sigma=1.1)
     for lv in ISOTERME_LIVELLI:
         col = ISOTERME_COLORI[lv]
@@ -671,7 +659,6 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
         etichetta_iso = f"+{lv}°C" if lv > 0 else f"{lv}°C"
         ax.clabel(cs_t, fmt={lv: etichetta_iso}, fontsize=7.0, inline=True, inline_spacing=4)
 
-    # Isobare MSLP continue su tutto il dominio esteso (-105..+105°E, 12..88°N) ogni 4 hPa
     mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.4)
     p_min = int(np.floor(np.nanmin(mslp_smooth) / 4.0) * 4) - 4
     p_max = int(np.ceil(np.nanmax(mslp_smooth) / 4.0) * 4) + 4
@@ -690,7 +677,6 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
     ax.clabel(cs_p, levels=livelli_p, fmt="%d", fontsize=6.6, inline=True, inline_spacing=3)
     _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj)
 
-    # Barbe del vento al suolo (10 m) in nodi: BIANCHE, più spesse e con alone scuro sottile
     passo_lon = max(1, len(lon) // 34)
     passo_lat = max(1, len(lat) // 22)
     LON, LAT = np.meshgrid(lon, lat)
@@ -719,7 +705,6 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
     )
     barbs.set_path_effects([pe.Stroke(linewidth=1.9, foreground="#1e293b", alpha=0.55), pe.Normal()])
 
-    # Fronti sinottici continui e calibrati sul modello Met Office
     fronti = rileva_linee_frontali(
         lon,
         lat,
@@ -797,6 +782,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
