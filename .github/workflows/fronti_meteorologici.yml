@@ -2,7 +2,7 @@ name: Aggiorna mappe fronti meteorologici
 
 on:
   schedule:
-    - cron: "30 2,8,14,20 * * *"
+    - cron: "30 4,10,16,22 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,25 +21,24 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Installa dipendenze di sistema per Cartopy
+      - name: Installa dipendenze di sistema per Cartopy e GRIB2
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgeos-dev libproj-dev proj-data proj-bin
+          sudo apt-get install -y libgeos-dev libproj-dev proj-data proj-bin libeccodes-dev
 
       - name: Installa librerie Python
         run: |
           python -m pip install --upgrade pip
-          pip install numpy scipy matplotlib cartopy metpy xarray netCDF4
+          pip install numpy scipy matplotlib cartopy metpy xarray netCDF4 cfgrib eccodes
 
-      - name: Esegui script fronti
+      - name: Esegui script fronti (solo dati reali)
         run: |
           if [ -f "fronti meteorologici.py" ]; then
-            python "fronti meteorologici.py"
+            python -u "fronti meteorologici.py"
           elif [ -f "fronti_meteorologici.py" ]; then
-            python "fronti_meteorologici.py"
+            python -u "fronti_meteorologici.py"
           else
             echo "File Python non trovato nella root del repository"
-            ls -la
             exit 1
           fi
 
@@ -48,6 +47,7 @@ jobs:
           git config user.name "actions-user"
           git config user.email "actions@github.com"
           git add mappe_fronti/
-          git diff --cached --quiet || git commit -m "Aggiorna mappe fronti meteorologici (Analisi, +24h, +48h)"
+          git diff --cached --quiet || git commit -m "Aggiorna mappe fronti reali GFS (Analisi, +24h, +48h)"
           git push
+
 
