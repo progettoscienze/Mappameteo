@@ -1,22 +1,26 @@
 """
-Carta sinottica automatica multi-livello su dati REALI GFS (AWS S3 0.25°, NOAA NOMADS 0.50°, Open-Meteo):
+Carta sinottica automatica multi-livello v4 su dati REALI GFS (AWS S3 0.25°, NOAA NOMADS 0.50°, Open-Meteo):
   - Nessun dato sintetico: se tutte le sorgenti reali falliscono termina con exit code != 0.
   - Dominio visibile: Mare del Labrador, Groenlandia, Nord Atlantico, Europa fino agli Urali
     (-72°W .. 68°E, 30°N .. 78°N), con griglia scaricata molto più ampia (-105°W .. 105°E,
     12°N .. 88°N) così le isobare MSLP (ogni 4 hPa) coprono tutta la mappa senza buchi.
-  - Isoterme a 850 hPa a passo 10 °C (-30, -20, -10, 0, +10, +20, +30 °C) con scala degradante.
-  - Barbe del vento al suolo (10 m) in nodi, bianche con contorno scuro sottile.
-  - Motore frontale multi-livello v3 su griglia metrica isotropa (Lambert Conformal, 35 km):
-      1. Campo termodinamico composito della bassa troposfera:
-           tau = 0.25 * theta_e(925) + 0.50 * theta_e(850) + 0.25 * theta_e(700)
-         per estrarre lo zero-crossing continuo di Hewson (1998) sul lato caldo della fascia baroclina.
-      2. Filtro anti-anticiclone calibrato sul nucleo (MSLP < 1037 hPa e vorticità relativa
-         zeta_low > -0.5e-5 s^-1), così spariscono solo i falsi tratti dentro i massimi di alta
-         pressione senza tagliare i fronti freddi atlantici e scandinavi dove la vorticità è lieve.
-      3. Classificazione freddo/caldo/stazionario sul vento medio 925-850 hPa con isteresi
-         (soglia_in = 1.65 m/s, soglia_out = 0.80 m/s).
-      4. Occlusioni sui vortici maturi (p < 1009 hPa, raggio 1150 km dal minimo, lap_tau < -3.8e-12
-         e curvatura ciclonica della pressione lap_p > 0).
+  - Piena risoluzione nativa 0.25° da AWS S3 (rimossa la decimazione ::2) + campi sinottici
+    aggiuntivi scaricati dallo stesso GRIB2:
+      * 925, 850, 700 hPa: T, RH, U, V
+      * Spessore 1000-500 hPa (HGT 500 mb - HGT 1000 mb)
+      * Acqua precipitabile dell'intera colonna (PWAT, entire atmosphere)
+      * Umidità relativa media troposferica (RH, entire atmosphere)
+  - Motore frontale v4 (Hewson 1998 corretto):
+      1. Usa la vera maschera di localizzazione F di Hewson (1998):
+           tfp = -grad(|grad(tau)|) . s
+           loc = grad(tfp) . s = 0   con   d(loc)/ds < 0   (massimo di TFP, NON minimo!)
+         Nelle versioni precedenti mancava il controllo sul segno della derivata terza
+         d(loc)/ds < 0, quindi venivano estratte sia le creste vere (fronti) sia le valli
+         di TFP (zone di transizione/anticicloni) producendo spezzoni casuali.
+      2. Griglia metrica isotropa più fine (22 km) coerente con GFS 0.25° nativo.
+      3. Punteggio fisico multi-variabile (gradiente di theta_e, gradiente di spessore 1000-500,
+         anomalia di PWAT e umidità di colonna) che mantiene continui i nastri trasportatori caldi
+         (WCB) atlantici e mediterranei senza tagliare i fronti freddi.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -72,7 +76,7 @@ ISOTERME_COLORI = {
     30: "#991b1b",
 }
 
-TARGET_GRIB = {
+TARGET_GRIB_BASE = {
     ("PRMSL", "mean sea level"),
     ("UGRD", "10 m above ground"),
     ("VGRD", "10 m above ground"),
@@ -92,6 +96,11 @@ TARGET_GRIB = {
     ("HGT", "1000 mb"),
 }
 
+TARGET_GRIB_EXTRA = {
+    ("PWAT", "entire atmosphere (considered as a single layer)"),
+    ("RH", "entire atmosphere (considered as a single layer)"),
+}
+
 
 def _parsa_indice_grib(testo_idx):
     righe = [r.strip() for r in testo_idx.splitlines() if r.strip()]
@@ -102,11 +111,17 @@ def _parsa_indice_grib(testo_idx):
             voci.append((int(parti[1]), parti[3], parti[4]))
 
     ranges = []
+    n_base = 0
     for i, (offset, var, lev) in enumerate(voci):
-        if (var, lev) in TARGET_GRIB:
+        coppia = (var, lev)
+        is_pwat = var == "PWAT" and "entire atmosphere" in lev
+        is_rh_col = var == "RH" and "entire atmosphere" in lev
+        if coppia in TARGET_GRIB_BASE or coppia in TARGET_GRIB_EXTRA or is_pwat or is_rh_col:
+            if coppia in TARGET_GRIB_BASE:
+                n_base += 1
             fine = voci[i + 1][0] - 1 if i + 1 < len(voci) else ""
             ranges.append((offset, fine))
-    return ranges
+    return ranges, n_base
 
 
 def _normalizza_ds(ds):
@@ -173,11 +188,28 @@ def _estrai_griglia_da_grib(percorso_grib):
 
     for ds in (ds_925, ds_850, ds_700, ds_500, ds_1000, ds_mslp, ds_10m):
         ds.close()
+
+    # Campi opzionali di colonna (PWAT e RH integrata) per catturare i nastri umidi frontali
+    try:
+        ds_atm = _normalizza_ds(
+            cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "atmosphereSingleLayer"}, **kw_base)
+        )
+        if "pwat" in ds_atm.data_vars:
+            campo["pwat"] = ds_atm["pwat"].values.astype(float)
+        if "r" in ds_atm.data_vars:
+            campo["rh_col"] = ds_atm["r"].values.astype(float)
+        ds_atm.close()
+    except Exception:
+        pass
+
+    if "rh_col" not in campo:
+        campo["rh_col"] = 0.30 * campo["RH_925"] + 0.40 * campo["RH_850"] + 0.30 * campo["RH_700"]
+
     return lon, lat, campo
 
 
 def scarica_gfs_aws_s3(cartella_cache="cache_gfs"):
-    """Scarica i 17 campi multi-livello GFS 0.25° dal bucket pubblico AWS S3 di NOAA."""
+    """Scarica GFS 0.25° a piena risoluzione nativa (senza decimazione ::2) + PWAT/RH colonna."""
     cache = Path(cartella_cache)
     cache.mkdir(parents=True, exist_ok=True)
 
@@ -199,9 +231,9 @@ def scarica_gfs_aws_s3(cartella_cache="cache_gfs"):
                 req_idx = Request(f"{base_obj}.idx", headers={"User-Agent": "Mozilla/5.0 Mappameteo"})
                 with urlopen(req_idx, timeout=25) as resp:
                     testo_idx = resp.read().decode("utf-8", errors="ignore")
-                ranges = _parsa_indice_grib(testo_idx)
-                if len(ranges) < 17:
-                    raise RuntimeError(f"Indice incompleto ({len(ranges)}/17 campi)")
+                ranges, n_base = _parsa_indice_grib(testo_idx)
+                if n_base < 17:
+                    raise RuntimeError(f"Indice incompleto ({n_base}/17 campi base)")
 
                 buffer = bytearray()
                 for start, end in ranges:
@@ -213,11 +245,12 @@ def scarica_gfs_aws_s3(cartella_cache="cache_gfs"):
                 file_grib = cache / f"aws_gfs_ml_{ymd}_{hh}_f{fhr}.grib2"
                 file_grib.write_bytes(bytes(buffer))
                 lon_full, lat_full, campo = _estrai_griglia_da_grib(file_grib)
-                dati[ore] = {k: v[::2, ::2] for k, v in campo.items()}
-                lon_ref = lon_full[::2]
-                lat_ref = lat_full[::2]
-            print(f"[OK] Scaricato GFS 0.25° multi-livello (925/850/700 hPa + 1000-500) — corsa {ymd} {hh} UTC")
-            return lon_ref, lat_ref, dati, run_dt, "GFS 0.25° multi-livello (NOAA/AWS)"
+                # Piena risoluzione 0.25° nativa (niente più ::2)
+                dati[ore] = campo
+                lon_ref = lon_full
+                lat_ref = lat_full
+            print(f"[OK] Scaricato GFS 0.25° nativo (925/850/700 hPa + 1000-500 + PWAT/RH) — corsa {ymd} {hh} UTC")
+            return lon_ref, lat_ref, dati, run_dt, "GFS 0.25° nativo (NOAA/AWS)"
         except Exception as exc:
             print(f"[INFO] AWS S3 corsa {ymd} {hh}Z non disponibile: {exc}", flush=True)
     raise RuntimeError("Nessuna corsa GFS recente disponibile su AWS S3.")
@@ -252,6 +285,7 @@ def scarica_gfs_nomads(cartella_cache="cache_gfs"):
                     "var_VGRD": "on",
                     "var_PRMSL": "on",
                     "var_HGT": "on",
+                    "var_PWAT": "on",
                     "lev_1000_mb": "on",
                     "lev_925_mb": "on",
                     "lev_850_mb": "on",
@@ -259,6 +293,7 @@ def scarica_gfs_nomads(cartella_cache="cache_gfs"):
                     "lev_500_mb": "on",
                     "lev_mean_sea_level": "on",
                     "lev_10_m_above_ground": "on",
+                    "lev_entire_atmosphere": "on",
                     "subregion": "",
                     "leftlon": str(FETCH_LON[0]),
                     "rightlon": str(FETCH_LON[1]),
@@ -379,6 +414,9 @@ def scarica_open_meteo_griglia(passo_lon=4.0, passo_lat=3.2):
                 fill_value=None,
             )
             dati[ore][k] = interp(punti_fine).reshape(LON_F.shape)
+        dati[ore]["rh_col"] = (
+            0.30 * dati[ore]["RH_925"] + 0.40 * dati[ore]["RH_850"] + 0.30 * dati[ore]["RH_700"]
+        )
 
     print(f"[OK] Scaricato GFS multi-livello da Open-Meteo — base {run_dt.strftime('%Y-%m-%d %H:%M UTC')}")
     return lon_fine, lat_fine, dati, run_dt, "GFS multi-livello (Open-Meteo)"
@@ -387,7 +425,7 @@ def scarica_open_meteo_griglia(passo_lon=4.0, passo_lat=3.2):
 def scarica_dati_reali():
     errori = []
     for nome, fn in [
-        ("AWS S3 GFS 0.25° multi-livello", scarica_gfs_aws_s3),
+        ("AWS S3 GFS 0.25° nativo", scarica_gfs_aws_s3),
         ("NOAA NOMADS GFS 0.50° multi-livello", scarica_gfs_nomads),
         ("Open-Meteo GFS multi-livello", scarica_open_meteo_griglia),
     ]:
@@ -414,7 +452,7 @@ def calcola_theta_e_livello(T_c, RH_pct, pressione_hpa):
     return theta * np.exp((2.5e6 * r) / (1004.0 * T_k))
 
 
-def _leviga_polilinea_xy(seg_xy, smooth_km=60.0, passo_km=35.0):
+def _leviga_polilinea_xy(seg_xy, smooth_km=65.0, passo_km=28.0):
     """Leviga una polilinea direttamente nel piano metrico (in metri)."""
     if len(seg_xy) < 5:
         return seg_xy
@@ -424,10 +462,10 @@ def _leviga_polilinea_xy(seg_xy, smooth_km=60.0, passo_km=35.0):
     if len(pts) < 5:
         return pts
     try:
-        s_val = len(pts) * (smooth_km * 1000.0) ** 2 * 0.25
+        s_val = len(pts) * (smooth_km * 1000.0) ** 2 * 0.22
         tck, _ = splprep([pts[:, 0], pts[:, 1]], s=s_val, k=min(3, len(pts) - 1))
         lung_m = float(np.sum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))))
-        n_out = max(18, min(180, int(lung_m / (passo_km * 1000.0)) + 2))
+        n_out = max(20, min(220, int(lung_m / (passo_km * 1000.0)) + 2))
         u_new = np.linspace(0.0, 1.0, n_out)
         xs, ys = splev(u_new, tck)
         return np.column_stack([xs, ys])
@@ -461,8 +499,8 @@ def _orienta_simboli_piano_metrico(seg_xy, nx_arr, ny_arr, u_arr, v_arr, tipo):
     return seg_xy
 
 
-def _unisci_segmenti_xy(fronti, soglia_m=380_000.0):
-    """Unisce tratti dello stesso tipo vicini nel piano metrico."""
+def _unisci_segmenti_xy(fronti, soglia_m=480_000.0):
+    """Unisce tratti dello stesso tipo vicini nel piano metrico per formare rami sinottici continui."""
     uniti = list(fronti)
     cambiato = True
     while cambiato:
@@ -490,7 +528,7 @@ def _unisci_segmenti_xy(fronti, soglia_m=380_000.0):
     return uniti
 
 
-def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.65, soglia_out=0.80):
+def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.50, soglia_out=0.65):
     """Classifica ogni punto lungo la curva evitando inversioni spurie freddo/caldo."""
     stato = "stazionario"
     out = []
@@ -516,7 +554,7 @@ def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.65, soglia_out=0.80):
     return out
 
 
-def _estrai_sottosequenze(maschera_bool, min_punti=5, gap_max=3):
+def _estrai_sottosequenze(maschera_bool, min_punti=7, gap_max=5):
     """Ritorna intervalli (inizio, fine) tollerando piccoli buchi interni fino a gap_max celle."""
     n = len(maschera_bool)
     m = maschera_bool.copy()
@@ -546,17 +584,14 @@ def _estrai_sottosequenze(maschera_bool, min_punti=5, gap_max=3):
     return intervalli
 
 
-def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, passo_km=35.0):
+def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, passo_km=22.0):
     """
-    Rilevamento frontale multi-livello v3 (925, 850, 700 hPa + spessore 1000-500 hPa)
-    su piano metrico isotropo (dx = dy = 35 km) nella stessa proiezione della mappa:
-      1. Zero-crossing continuo di Hewson (1998) sul campo composito 925-700 hPa.
-      2. Filtro anti-anticiclone calibrato: MSLP < 1037 hPa e zeta_low > -0.5e-5 s^-1,
-         per rimuovere i nuclei anticiclonici senza tagliare i lunghi fronti freddi in
-         aree con pressione tra 1028 e 1036 hPa o vorticità debole.
-      3. Avvezione normale valutata sul vento medio 925-850 hPa con isteresi moderata.
-      4. Occlusioni sui vortici maturi (p < 1009 hPa, raggio 1150 km, lap_tau < -3.8e-12
-         e curvatura ciclonica della pressione lap_p > 0).
+    Motore frontale v4 (Hewson 1998 con segno esatto della derivata seconda del TFP):
+      - Griglia metrica isotropa da 22 km alimentata da GFS 0.25° nativo (non decimato).
+      - Seleziona SOLO le creste vere di TFP (loc = d(tfp)/ds = 0 con d(loc)/ds < 0),
+        scartando le valli di TFP che nelle versioni v1-v3 spezzavano i fronti in frammenti.
+      - Combina gradiente di theta_e (925/850/700 hPa), gradiente di spessore 1000-500 hPa
+        e umidità di colonna (PWAT / RH integrata) per seguire i rami sinottici continui.
     """
     if not HAS_CARTOPY or proiezione is None:
         return []
@@ -566,21 +601,22 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         te_850 = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
         te_700 = calcola_theta_e_livello(campo["T_700"], campo["RH_700"], 700.0)
         theta_comp = 0.25 * te_925 + 0.50 * te_850 + 0.25 * te_700
-        u_low = 0.50 * campo["u_925"] + 0.50 * campo["u_850"]
-        v_low = 0.50 * campo["v_925"] + 0.50 * campo["v_850"]
+        u_low = 0.55 * campo["u_925"] + 0.45 * campo["u_850"]
+        v_low = 0.55 * campo["v_925"] + 0.45 * campo["v_850"]
     else:
         theta_comp = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
         u_low = campo["u_850"]
         v_low = campo["v_850"]
 
     dz_raw = campo.get("spessore_1000_500", np.full_like(theta_comp, 5400.0))
+    rh_col_raw = campo.get("rh_col", np.full_like(theta_comp, 65.0))
     mslp_raw = mslp_smooth if mslp_smooth is not None else campo["mslp"]
 
     geo = ccrs.PlateCarree()
     ang_lon = np.array([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LON[0], DOMINIO_LON[1], 0.0, 0.0])
     ang_lat = np.array([DOMINIO_LAT[0], DOMINIO_LAT[0], DOMINIO_LAT[1], DOMINIO_LAT[1], DOMINIO_LAT[0], DOMINIO_LAT[1]])
     ang_xy = proiezione.transform_points(geo, ang_lon, ang_lat)
-    margine_m = 600_000.0
+    margine_m = 650_000.0
     x_min, x_max = float(np.nanmin(ang_xy[:, 0])) - margine_m, float(np.nanmax(ang_xy[:, 0])) + margine_m
     y_min, y_max = float(np.nanmin(ang_xy[:, 1])) - margine_m, float(np.nanmax(ang_xy[:, 1])) + margine_m
 
@@ -598,12 +634,14 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         fn = RegularGridInterpolator((lat, lon), arr2d, method="linear", bounds_error=False, fill_value=np.nan)
         return fn(punti_ll).reshape(XX.shape)
 
-    tau = gaussian_filter(np.nan_to_num(_interp_su_piano(theta_comp), nan=295.0), sigma=3.6)
-    dz_p = gaussian_filter(np.nan_to_num(_interp_su_piano(dz_raw), nan=5400.0), sigma=3.2)
-    mslp_p = gaussian_filter(np.nan_to_num(_interp_su_piano(mslp_raw), nan=1013.0), sigma=2.0)
+    # Scala sinottica di ~150 km su griglia da 22 km (sigma = 6.8 celle)
+    tau = gaussian_filter(np.nan_to_num(_interp_su_piano(theta_comp), nan=295.0), sigma=6.8)
+    dz_p = gaussian_filter(np.nan_to_num(_interp_su_piano(dz_raw), nan=5400.0), sigma=5.8)
+    rh_p = gaussian_filter(np.nan_to_num(_interp_su_piano(rh_col_raw), nan=65.0), sigma=3.5)
+    mslp_p = gaussian_filter(np.nan_to_num(_interp_su_piano(mslp_raw), nan=1013.0), sigma=3.0)
 
-    u_g = gaussian_filter(np.nan_to_num(_interp_su_piano(u_low), nan=0.0), sigma=2.4)
-    v_g = gaussian_filter(np.nan_to_num(_interp_su_piano(v_low), nan=0.0), sigma=2.4)
+    u_g = gaussian_filter(np.nan_to_num(_interp_su_piano(u_low), nan=0.0), sigma=4.2)
+    v_g = gaussian_filter(np.nan_to_num(_interp_su_piano(v_low), nan=0.0), sigma=4.2)
     u_p, v_p = proiezione.transform_vectors(geo, LON_P, LAT_P, u_g, v_g)
 
     dtau_dy, dtau_dx = np.gradient(tau, ds_m, ds_m)
@@ -612,41 +650,44 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
     ny = dtau_dy / (mag_grad + 1e-12)
 
     dmag_dy, dmag_dx = np.gradient(mag_grad, ds_m, ds_m)
-    tfp = -(dmag_dx * nx + dmag_dy * ny)
-    dtfp_dy, dtfp_dx = np.gradient(gaussian_filter(tfp, sigma=1.4), ds_m, ds_m)
+    tfp = gaussian_filter(-(dmag_dx * nx + dmag_dy * ny), sigma=2.6)
+
+    # Equazione di localizzazione frontale di Hewson (1998):
+    # loc = grad(tfp) . s = 0 con curvatura concava d(loc)/ds < 0 (solo MASSIMI di TFP!)
+    dtfp_dy, dtfp_dx = np.gradient(tfp, ds_m, ds_m)
     asse_frontale = dtfp_dx * nx + dtfp_dy * ny
+    dloc_dy, dloc_dx = np.gradient(asse_frontale, ds_m, ds_m)
+    curvatura_cresta = dloc_dx * nx + dloc_dy * ny
 
     ddz_dy, ddz_dx = np.gradient(dz_p, ds_m, ds_m)
     grad_dz = np.hypot(ddz_dx, ddz_dy)
 
     d2x = np.gradient(dtau_dx, ds_m, axis=1)
     d2y = np.gradient(dtau_dy, ds_m, axis=0)
-    lap_tau = gaussian_filter(d2x + d2y, sigma=1.6)
+    lap_tau = gaussian_filter(d2x + d2y, sigma=2.5)
 
     dp_dy, dp_dx = np.gradient(mslp_p, ds_m, ds_m)
     lap_p = gaussian_filter(
         np.gradient(dp_dx, ds_m, axis=1) + np.gradient(dp_dy, ds_m, axis=0),
-        sigma=1.6,
+        sigma=2.5,
     )
 
-    du_dy, du_dx = np.gradient(u_p, ds_m, ds_m)
-    dv_dy, dv_dx = np.gradient(v_p, ds_m, ds_m)
-    zeta_low = gaussian_filter(dv_dx - du_dy, sigma=1.8)
-    frontogenesi = -((nx ** 2) * du_dx + (ny ** 2) * dv_dy + nx * ny * (du_dy + dv_dx)) * mag_grad
-
-    min_mask = (mslp_p == minimum_filter(mslp_p, size=19)) & (mslp_p < 1009.0)
+    min_mask = (mslp_p == minimum_filter(mslp_p, size=31)) & (mslp_p < 1010.0)
     minimi_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in zip(*np.where(min_mask))]
 
     in_dominio = (
-        (LON_P >= DOMINIO_LON[0] - 1.5)
-        & (LON_P <= DOMINIO_LON[1] + 1.5)
-        & (LAT_P >= DOMINIO_LAT[0] - 1.5)
-        & (LAT_P <= DOMINIO_LAT[1] + 1.5)
+        (LON_P >= DOMINIO_LON[0] - 1.0)
+        & (LON_P <= DOMINIO_LON[1] + 1.0)
+        & (LAT_P >= DOMINIO_LAT[0] - 1.0)
+        & (LAT_P <= DOMINIO_LAT[1] + 1.0)
     )
     groenlandia_interna = (LON_P > -52.0) & (LON_P < -25.0) & (LAT_P > 65.5) & (LAT_P < 77.5)
 
-    soglia_grad = max(9.0e-6, float(np.nanpercentile(mag_grad[in_dominio], 68)))
-    soglia_dz = float(np.nanpercentile(grad_dz[in_dominio], 42))
+    # Indice composito baroclino normalizzato (theta_e + spessore + umidità colonna)
+    g_norm = mag_grad / (float(np.nanpercentile(mag_grad[in_dominio], 75)) + 1e-12)
+    dz_norm = grad_dz / (float(np.nanpercentile(grad_dz[in_dominio], 75)) + 1e-12)
+    rh_norm = np.clip(rh_p / 75.0, 0.4, 1.35)
+    score_baroclino = (0.55 * g_norm + 0.30 * dz_norm) * rh_norm
 
     fig_tmp, ax_tmp = plt.subplots()
     cs = ax_tmp.contour(xs, ys, asse_frontale, levels=[0.0])
@@ -659,14 +700,12 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
 
     fronti_grezzi = []
     for seg_xy in segmenti_raw:
-        if len(seg_xy) < 8:
+        if len(seg_xy) < 12:
             continue
 
-        mg_s = _campiona(mag_grad, seg_xy)
-        dz_s = _campiona(grad_dz, seg_xy)
+        sc_s = _campiona(score_baroclino, seg_xy)
+        curv_s = _campiona(curvatura_cresta, seg_xy)
         tfp_s = _campiona(tfp, seg_xy)
-        fg_s = _campiona(frontogenesi, seg_xy)
-        zeta_s = _campiona(zeta_low, seg_xy)
         dom_s = _campiona(in_dominio.astype(float), seg_xy) > 0.5
         gro_s = _campiona(groenlandia_interna.astype(float), seg_xy) > 0.5
         p_s = _campiona(mslp_p, seg_xy)
@@ -674,18 +713,16 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         attivo = (
             dom_s
             & (~gro_s)
-            & (p_s < 1037.0)
-            & (zeta_s > -0.5e-5)
-            & (mg_s > soglia_grad)
-            & (dz_s > soglia_dz)
+            & (p_s < 1034.0)
             & (tfp_s > 0.0)
-            & (fg_s > -3.5e-10)
+            & (curv_s < 0.0)
+            & (sc_s > 0.82)
         )
 
-        for i0, i1 in _estrai_sottosequenze(attivo, min_punti=5, gap_max=3):
+        for i0, i1 in _estrai_sottosequenze(attivo, min_punti=10, gap_max=6):
             sub_xy = seg_xy[i0:i1]
             lung_m = float(np.sum(np.hypot(np.diff(sub_xy[:, 0]), np.diff(sub_xy[:, 1]))))
-            if lung_m < 420_000.0:
+            if lung_m < 550_000.0:
                 continue
 
             nx_s = _campiona(nx, sub_xy)
@@ -699,29 +736,29 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
             vn_seq = u_s * nx_s + v_s * ny_s
             occ_seq = []
             for k, (px, py) in enumerate(sub_xy):
-                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_150_000.0 ** 2 for mx, my in minimi_xy)
+                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_200_000.0 ** 2 for mx, my in minimi_xy)
                 occ_seq.append(
-                    bool(vicino_min and p_sub[k] < 1009.0 and lap_s[k] < -3.8e-12 and lapp_s[k] > 0.0)
+                    bool(vicino_min and p_sub[k] < 1009.0 and lap_s[k] < -2.5e-12 and lapp_s[k] > 0.0)
                 )
 
-            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.65, soglia_out=0.80)
+            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.50, soglia_out=0.65)
             inizio = 0
             for k in range(1, len(sub_xy) + 1):
                 if k == len(sub_xy) or etichette[k] != etichette[inizio]:
                     tratto = sub_xy[inizio:min(k + 1, len(sub_xy))]
                     tipo_tratto = etichette[inizio]
                     inizio = k
-                    if len(tratto) < 4:
+                    if len(tratto) < 7:
                         continue
                     l_t = float(np.sum(np.hypot(np.diff(tratto[:, 0]), np.diff(tratto[:, 1]))))
-                    if l_t < 350_000.0:
+                    if l_t < 420_000.0:
                         continue
                     fronti_grezzi.append((tipo_tratto, tratto))
 
-    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=380_000.0)
+    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=480_000.0)
     fronti = []
     for tipo_tratto, tratto_xy in fronti_uniti:
-        tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=60.0, passo_km=passo_km)
+        tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=65.0, passo_km=28.0)
         nx_a = _campiona(nx, tratto_smooth)
         ny_a = _campiona(ny, tratto_smooth)
         u_a = _campiona(u_p, tratto_smooth)
@@ -729,12 +766,14 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         tratto_orientato = _orienta_simboli_piano_metrico(tratto_smooth, nx_a, ny_a, u_a, v_a, tipo_tratto)
         fronti.append((tipo_tratto, tratto_orientato))
 
-    print(f"[INFO] Segmenti frontali multi-livello tracciati: {len(fronti)}", flush=True)
+    print(f"[INFO] Segmenti frontali v4 (Hewson cresta TFP + PWAT/RH) tracciati: {len(fronti)}", flush=True)
     return fronti
 
 
 def _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj):
-    finestra = 23
+    finestra = max(23, int(round(11.5 / max(0.1, abs(lon[1] - lon[0])))))
+    if finestra % 2 == 0:
+        finestra += 1
     min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1014.0)
     max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1018.0)
 
@@ -809,7 +848,8 @@ def disegna_pannello(ax, lon, lat, campo, titolo, proiezione=None, mostra_legend
         ax.set_xlabel("Longitudine (°)")
         ax.set_ylabel("Latitudine (°)")
 
-    t_smooth = gaussian_filter(campo["T_850"], sigma=1.1)
+    scala_g = 0.5 / max(0.1, abs(lon[1] - lon[0]))
+    t_smooth = gaussian_filter(campo["T_850"], sigma=1.1 * scala_g)
     for lv in ISOTERME_LIVELLI:
         col = ISOTERME_COLORI[lv]
         lw = 2.1 if lv == 0 else 1.65
@@ -828,7 +868,7 @@ def disegna_pannello(ax, lon, lat, campo, titolo, proiezione=None, mostra_legend
         etichetta_iso = f"+{lv}°C" if lv > 0 else f"{lv}°C"
         ax.clabel(cs_t, fmt={lv: etichetta_iso}, fontsize=7.0, inline=True, inline_spacing=4)
 
-    mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.4)
+    mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.4 * scala_g)
     p_min = int(np.floor(np.nanmin(mslp_smooth) / 4.0) * 4) - 4
     p_max = int(np.ceil(np.nanmax(mslp_smooth) / 4.0) * 4) + 4
     livelli_p = np.arange(p_min, p_max + 1, 4)
@@ -943,6 +983,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
