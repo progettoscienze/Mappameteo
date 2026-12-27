@@ -718,10 +718,6 @@ for cfg in CONFIGS:
     for spec in PROB_PARAM_SPECS:
         build_uniform_prob_windows_panel(cfg, spec)
 
-
-for cfg in CONFIGS:
-    build_gust_panel(cfg)
-
 SNOW_WINDOWS = [
     (6, [1, 3, 5, 10, 20, 35]),
     (12, [2, 5, 10, 20, 35, 60]),
