@@ -517,7 +517,7 @@ def save_single_prob_map(cfg, lons, lats, prob_pct, fname, title_line, cbar_labe
     ax_s.set_title(title_line, fontsize=10.5, fontweight="bold", pad=10)
     fig_s.savefig(fname, bbox_inches="tight", facecolor="#ffffff", pil_kwargs={"compress_level": 6})
     plt.close(fig_s)
-    PROB_PARAM_SPECS = [
+PROB_PARAM_SPECS = [
     {
 
         "tag": "gelo",
