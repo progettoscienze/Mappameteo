@@ -29,11 +29,19 @@ jobs:
       - name: Installa librerie Python
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-fronti.txt
+          pip install numpy scipy matplotlib cartopy metpy xarray netCDF4
 
-      - name: Esegui fronti meteorologici.py
+      - name: Esegui script fronti
         run: |
-          python "fronti meteorologici.py"
+          if [ -f "fronti meteorologici.py" ]; then
+            python "fronti meteorologici.py"
+          elif [ -f "fronti_meteorologici.py" ]; then
+            python "fronti_meteorologici.py"
+          else
+            echo "File Python non trovato nella root del repository"
+            ls -la
+            exit 1
+          fi
 
       - name: Salva le mappe generate nel repository
         run: |
@@ -42,3 +50,4 @@ jobs:
           git add mappe_fronti/
           git diff --cached --quiet || git commit -m "Aggiorna mappe fronti meteorologici (Analisi, +24h, +48h)"
           git push
+
