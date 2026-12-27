@@ -6,16 +6,17 @@ Carta sinottica automatica multi-livello su dati REALI GFS (AWS S3 0.25°, NOAA 
     12°N .. 88°N) così le isobare MSLP (ogni 4 hPa) coprono tutta la mappa senza buchi.
   - Isoterme a 850 hPa a passo 10 °C (-30, -20, -10, 0, +10, +20, +30 °C) con scala degradante.
   - Barbe del vento al suolo (10 m) in nodi, bianche con contorno scuro sottile.
-  - Motore frontale multi-livello v2 su griglia metrica isotropa (Lambert Conformal, 35 km):
+  - Motore frontale multi-livello v3 su griglia metrica isotropa (Lambert Conformal, 35 km):
       1. Campo termodinamico composito della bassa troposfera:
            tau = 0.25 * theta_e(925) + 0.50 * theta_e(850) + 0.25 * theta_e(700)
-         per individuare la fascia baroclina di Hewson (1998) senza rumore superficiale.
-      2. Filtro anti-anticiclone: esclude nuclei di alta pressione (MSLP >= 1028 hPa) e zone
-         prive di vorticità relativa ciclonica nei bassi strati (zeta_850_925 > 1.0e-5 s^-1).
-      3. Classificazione freddo/caldo/stazionario basata sul vento medio 925-850 hPa (più fedele
-         allo spostamento al suolo rispetto al 700 hPa) con isteresi rafforzata (soglia_in = 2.0 m/s).
-      4. Rilevamento occlusioni esteso ai vortici maturi (p < 1010 hPa, raggio 1250 km dal minimo,
-         laplaciano di tau < -3.0e-12 e curvatura ciclonica della pressione lap_p > 0).
+         per estrarre lo zero-crossing continuo di Hewson (1998) sul lato caldo della fascia baroclina.
+      2. Filtro anti-anticiclone calibrato sul nucleo (MSLP < 1037 hPa e vorticità relativa
+         zeta_low > -0.5e-5 s^-1), così spariscono solo i falsi tratti dentro i massimi di alta
+         pressione senza tagliare i fronti freddi atlantici e scandinavi dove la vorticità è lieve.
+      3. Classificazione freddo/caldo/stazionario sul vento medio 925-850 hPa con isteresi
+         (soglia_in = 1.65 m/s, soglia_out = 0.80 m/s).
+      4. Occlusioni sui vortici maturi (p < 1009 hPa, raggio 1150 km dal minimo, lap_tau < -3.8e-12
+         e curvatura ciclonica della pressione lap_p > 0).
 """
 
 from datetime import datetime, timedelta, timezone
@@ -489,7 +490,7 @@ def _unisci_segmenti_xy(fronti, soglia_m=380_000.0):
     return uniti
 
 
-def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=2.0, soglia_out=0.95):
+def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.65, soglia_out=0.80):
     """Classifica ogni punto lungo la curva evitando inversioni spurie freddo/caldo."""
     stato = "stazionario"
     out = []
@@ -547,13 +548,14 @@ def _estrai_sottosequenze(maschera_bool, min_punti=5, gap_max=3):
 
 def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, passo_km=35.0):
     """
-    Rilevamento frontale multi-livello v2 (925, 850, 700 hPa + spessore 1000-500 hPa)
+    Rilevamento frontale multi-livello v3 (925, 850, 700 hPa + spessore 1000-500 hPa)
     su piano metrico isotropo (dx = dy = 35 km) nella stessa proiezione della mappa:
       1. Zero-crossing continuo di Hewson (1998) sul campo composito 925-700 hPa.
-      2. Filtro anti-anticiclone: MSLP < 1028 hPa e vorticità relativa ciclonica 925-850 hPa
-         zeta > 1.0e-5 s^-1 per ripulire i nuclei di alta pressione (es. Azzorre).
-      3. Avvezione normale al fronte valutata sul vento medio 925-850 hPa con isteresi rafforzata.
-      4. Occlusioni estese ai vortici maturi (p < 1010 hPa, raggio 1250 km, lap_tau < -3.0e-12
+      2. Filtro anti-anticiclone calibrato: MSLP < 1037 hPa e zeta_low > -0.5e-5 s^-1,
+         per rimuovere i nuclei anticiclonici senza tagliare i lunghi fronti freddi in
+         aree con pressione tra 1028 e 1036 hPa o vorticità debole.
+      3. Avvezione normale valutata sul vento medio 925-850 hPa con isteresi moderata.
+      4. Occlusioni sui vortici maturi (p < 1009 hPa, raggio 1150 km, lap_tau < -3.8e-12
          e curvatura ciclonica della pressione lap_p > 0).
     """
     if not HAS_CARTOPY or proiezione is None:
@@ -564,7 +566,6 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         te_850 = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
         te_700 = calcola_theta_e_livello(campo["T_700"], campo["RH_700"], 700.0)
         theta_comp = 0.25 * te_925 + 0.50 * te_850 + 0.25 * te_700
-        # Vento nei bassi strati (925-850 hPa) per lo spostamento effettivo dei fronti al suolo
         u_low = 0.50 * campo["u_925"] + 0.50 * campo["u_850"]
         v_low = 0.50 * campo["v_925"] + 0.50 * campo["v_850"]
     else:
@@ -622,7 +623,6 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
     d2y = np.gradient(dtau_dy, ds_m, axis=0)
     lap_tau = gaussian_filter(d2x + d2y, sigma=1.6)
 
-    # Laplaciano della pressione MSLP (positivo nelle saccature e attorno ai minimi)
     dp_dy, dp_dx = np.gradient(mslp_p, ds_m, ds_m)
     lap_p = gaussian_filter(
         np.gradient(dp_dx, ds_m, axis=1) + np.gradient(dp_dy, ds_m, axis=0),
@@ -631,11 +631,10 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
 
     du_dy, du_dx = np.gradient(u_p, ds_m, ds_m)
     dv_dy, dv_dx = np.gradient(v_p, ds_m, ds_m)
-    # Vorticità relativa nei bassi strati (positiva = ciclonica nell'emisfero nord)
     zeta_low = gaussian_filter(dv_dx - du_dy, sigma=1.8)
     frontogenesi = -((nx ** 2) * du_dx + (ny ** 2) * dv_dy + nx * ny * (du_dy + dv_dx)) * mag_grad
 
-    min_mask = (mslp_p == minimum_filter(mslp_p, size=19)) & (mslp_p < 1010.0)
+    min_mask = (mslp_p == minimum_filter(mslp_p, size=19)) & (mslp_p < 1009.0)
     minimi_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in zip(*np.where(min_mask))]
 
     in_dominio = (
@@ -675,8 +674,8 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         attivo = (
             dom_s
             & (~gro_s)
-            & (p_s < 1028.0)
-            & (zeta_s > 1.0e-5)
+            & (p_s < 1037.0)
+            & (zeta_s > -0.5e-5)
             & (mg_s > soglia_grad)
             & (dz_s > soglia_dz)
             & (tfp_s > 0.0)
@@ -700,12 +699,12 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
             vn_seq = u_s * nx_s + v_s * ny_s
             occ_seq = []
             for k, (px, py) in enumerate(sub_xy):
-                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_250_000.0 ** 2 for mx, my in minimi_xy)
+                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_150_000.0 ** 2 for mx, my in minimi_xy)
                 occ_seq.append(
-                    bool(vicino_min and p_sub[k] < 1010.0 and lap_s[k] < -3.0e-12 and lapp_s[k] > 0.0)
+                    bool(vicino_min and p_sub[k] < 1009.0 and lap_s[k] < -3.8e-12 and lapp_s[k] > 0.0)
                 )
 
-            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=2.0, soglia_out=0.95)
+            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.65, soglia_out=0.80)
             inizio = 0
             for k in range(1, len(sub_xy) + 1):
                 if k == len(sub_xy) or etichette[k] != etichette[inizio]:
@@ -944,6 +943,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
