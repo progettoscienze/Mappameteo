@@ -482,7 +482,41 @@ def build_eps_panel(cfg):
 # for cfg in CONFIGS:
 #     build_eps_panel(cfg)
 
-PROB_PARAM_SPECS = [
+def save_single_prob_map(cfg, lons, lats, prob_pct, fname, title_line, cbar_label):
+    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
+    masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
+    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
+    fig_s = plt.figure(figsize=(8.6, 6.4), dpi=130, facecolor="#ffffff")
+    ax_s = plt.axes(projection=ccrs.PlateCarree())
+    ax_s.set_facecolor("#ffffff")
+    ax_s.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
+    ax_s.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
+    ax_s.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
+    ax_s.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
+    ax_s.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#334155", zorder=5)
+    ax_s.add_feature(cfeature.BORDERS, linewidth=0.65, edgecolor="#475569", zorder=5)
+    ax_s.add_feature(
+        cfeature.STATES.with_scale("10m"),
+        linewidth=0.3,
+        edgecolor="#94a3b8",
+        linestyle=":",
+        zorder=4,
+    )
+    cf_s = ax_s.contourf(
+        lons, lats, masked,
+        levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
+        alpha=0.85, zorder=3,
+    )
+    for nome, lo, la in cfg["cities"]:
+        ax_s.plot(lo, la, "o", color="#0f172a", markersize=2.8, zorder=7)
+        lbl_s = ax_s.text(lo + 0.08, la + 0.05, nome, fontsize=6.8, fontweight="bold", color="#0f172a", zorder=8)
+        lbl_s.set_path_effects(stroke_lbl)
+    cbar_s = fig_s.colorbar(cf_s, ax=ax_s, orientation="horizontal", pad=0.04, aspect=36, shrink=0.82)
+    cbar_s.set_ticks(PROB_LEVELS)
+    cbar_s.set_label(cbar_label, fontsize=9, fontweight="bold")
+    ax_s.set_title(title_line, fontsize=10.5, fontweight="bold", pad=10)
+    fig_s.savefig(fname, bbox_inches="tight", facecolor="#ffffff", pil_kwargs={"compress_level": 6})
+    plt.close(fig_s)
     {
         "tag": "gelo",
         "title_name": "gelo (T2m)",
@@ -844,42 +878,6 @@ def build_snow_windows_panel(cfg):
 
 for cfg in CONFIGS:
     build_snow_windows_panel(cfg)
-
-def save_single_prob_map(cfg, lons, lats, prob_pct, fname, title_line, cbar_label):
-    lon_min, lon_max, lat_min, lat_max = cfg["extent"]
-    masked = np.ma.masked_less(prob_pct, PROB_LEVELS[0])
-    stroke_lbl = [path_effects.withStroke(linewidth=1.8, foreground="white")]
-    fig_s = plt.figure(figsize=(8.6, 6.4), dpi=130, facecolor="#ffffff")
-    ax_s = plt.axes(projection=ccrs.PlateCarree())
-    ax_s.set_facecolor("#ffffff")
-    ax_s.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
-    ax_s.add_feature(cfeature.LAND, facecolor="#f4f4f0", zorder=1)
-    ax_s.add_feature(cfeature.OCEAN, facecolor="#eef6fc", zorder=1)
-    ax_s.add_feature(cfeature.LAKES, facecolor="#dcebf7", edgecolor="#64748b", linewidth=0.35, zorder=2)
-    ax_s.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#334155", zorder=5)
-    ax_s.add_feature(cfeature.BORDERS, linewidth=0.65, edgecolor="#475569", zorder=5)
-    ax_s.add_feature(
-        cfeature.STATES.with_scale("10m"),
-        linewidth=0.3,
-        edgecolor="#94a3b8",
-        linestyle=":",
-        zorder=4,
-    )
-    cf_s = ax_s.contourf(
-        lons, lats, masked,
-        levels=PROB_LEVELS, cmap=PROB_CMAP, norm=PROB_NORM,
-        alpha=0.85, zorder=3,
-    )
-    for nome, lo, la in cfg["cities"]:
-        ax_s.plot(lo, la, "o", color="#0f172a", markersize=2.8, zorder=7)
-        lbl_s = ax_s.text(lo + 0.08, la + 0.05, nome, fontsize=6.8, fontweight="bold", color="#0f172a", zorder=8)
-        lbl_s.set_path_effects(stroke_lbl)
-    cbar_s = fig_s.colorbar(cf_s, ax=ax_s, orientation="horizontal", pad=0.04, aspect=36, shrink=0.82)
-    cbar_s.set_ticks(PROB_LEVELS)
-    cbar_s.set_label(cbar_label, fontsize=9, fontweight="bold")
-    ax_s.set_title(title_line, fontsize=10.5, fontweight="bold", pad=10)
-    fig_s.savefig(fname, bbox_inches="tight", facecolor="#ffffff", pil_kwargs={"compress_level": 6})
-    plt.close(fig_s)
 
 TEMP_HOURS = list(range(1, FXX + 1))
 TEMP_LEVELS = [
