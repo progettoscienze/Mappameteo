@@ -1,7 +1,7 @@
 """
 Rilevamento e tracciamento automatico dei fronti meteorologici (metodo TFP di Hewson)
-su Europa, intero Nord Atlantico, Groenlandia e Mare del Labrador con dati reali GFS
-scaricati automaticamente da NOAA NOMADS (senza chiavi API).
+su Europa fino agli Urali (65°E), intero Nord Atlantico, Groenlandia e Mare del Labrador
+con dati reali GFS scaricati automaticamente da NOAA NOMADS (senza chiavi API).
 
 Produce tre mappe sinottiche:
   1. Analisi (T + 00 h)
@@ -9,9 +9,11 @@ Produce tre mappe sinottiche:
   3. Previsione a 48 ore (T + 48 h)
 
 Include:
-  - Fronti caldi (rosso con semicerchi), freddi (blu con triangoli) e stazionari (viola)
+  - Fronti caldi (rosso con semicerchi), freddi (blu con triangoli),
+    occlusi (viola con semicerchi e triangoli alternati) e stazionari (rosso/blu)
   - Pressione al livello del mare (MSLP, isobare ogni 4 hPa) ed etichette B / A
-  - Barbe del vento al suolo (10 m) in nodi (mezza bavetta = 5 kt, intera = 10 kt, triangolo = 50 kt)
+    dal Labrador fino ai monti Urali (65°E)
+  - Barbe del vento al suolo (10 m) in nodi (mezza = 5 kt, intera = 10 kt, triangolo = 50 kt)
   - Isoterme a 850 hPa (ogni 4 °C, con isoterma 0 °C evidenziata)
   - Legenda grafica e data/ora della corsa GFS in titolo
 """
@@ -35,13 +37,13 @@ except ImportError:
 try:
     import metpy.calc as mpcalc
     from metpy.units import units
-    from metpy.plots import ColdFront, WarmFront, StationaryFront
+    from metpy.plots import ColdFront, WarmFront, OccludedFront, StationaryFront
     HAS_METPY = True
 except ImportError:
     HAS_METPY = False
 
 
-DOMINIO_LON = (-72.0, 42.0)
+DOMINIO_LON = (-72.0, 65.0)
 DOMINIO_LAT = (32.0, 78.0)
 SCADENZE = [
     (0, "Analisi (T + 00 h)"),
@@ -98,7 +100,7 @@ def _estrai_griglia_da_grib(percorso_grib):
 def scarica_gfs_reale(cartella_cache="cache_gfs"):
     """
     Scarica da NOAA NOMADS (gfs.0p50) la corsa sinottica più recente già disponibile
-    per T+00h, T+24h e T+48h sul riquadro Nord Atlantico - Groenlandia - Labrador - Europa.
+    per T+00h, T+24h e T+48h dal Labrador/Groenlandia fino agli Urali (65°E).
     """
     cache = Path(cartella_cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -152,7 +154,11 @@ def scarica_gfs_reale(cartella_cache="cache_gfs"):
 
 
 def genera_campi_sintetici(dlon=0.5, dlat=0.5):
-    """Fallback sintetico usato solo se NOMADS è temporaneamente irraggiungibile."""
+    """
+    Fallback sintetico usato solo se NOMADS è temporaneamente irraggiungibile.
+    Copre l'intero dominio dal Mare del Labrador/Groenlandia fino agli Urali (65°E)
+    con cicloni atlantici ed est-europei completi di settore caldo e ramo occluso.
+    """
     lon = np.arange(DOMINIO_LON[0], DOMINIO_LON[1] + dlon / 2, dlon)
     lat = np.arange(DOMINIO_LAT[0], DOMINIO_LAT[1] + dlat / 2, dlat)
     LON, LAT = np.meshgrid(lon, lat)
@@ -160,27 +166,45 @@ def genera_campi_sintetici(dlon=0.5, dlat=0.5):
     dati = {}
     for ore, _ in SCADENZE:
         shift_lon = 0.42 * ore
-        lon_l1, lat_l1 = -24.0 + shift_lon, 60.0 + 0.06 * ore
-        lon_l2, lat_l2 = -53.0 + 0.30 * ore, 57.5 + 0.05 * ore
-        lon_h1, lat_h1 = -12.0 + 0.18 * ore, 38.0 + 0.03 * ore
+        # Ciclone atlantico principale + ciclone del Labrador + ciclone russo/urali
+        lon_l1, lat_l1 = -24.0 + shift_lon, 60.0 + 0.05 * ore
+        lon_l2, lat_l2 = -53.0 + 0.28 * ore, 57.5 + 0.04 * ore
+        lon_lu, lat_lu = 36.0 + 0.22 * ore, 61.5 - 0.03 * ore
+        # Anticiclone delle Azzorre, promontorio groenlandese e alta siberiano-uralica
+        lon_h1, lat_h1 = -12.0 + 0.16 * ore, 38.0 + 0.02 * ore
         lon_hg, lat_hg = -40.0, 72.5
+        lon_hu, lat_hu = 55.0, 49.0
 
-        d1 = ((LON - lon_l1) / 15.0) ** 2 + ((LAT - lat_l1) / 8.5) ** 2
-        d2 = ((LON - lon_l2) / 13.0) ** 2 + ((LAT - lat_l2) / 7.5) ** 2
-        dh1 = ((LON - lon_h1) / 22.0) ** 2 + ((LAT - lat_h1) / 10.5) ** 2
+        d1 = ((LON - lon_l1) / 14.5) ** 2 + ((LAT - lat_l1) / 8.2) ** 2
+        d2 = ((LON - lon_l2) / 12.5) ** 2 + ((LAT - lat_l2) / 7.2) ** 2
+        du = ((LON - lon_lu) / 13.5) ** 2 + ((LAT - lat_lu) / 8.0) ** 2
+        dh1 = ((LON - lon_h1) / 21.0) ** 2 + ((LAT - lat_h1) / 10.0) ** 2
         dhg = ((LON - lon_hg) / 14.0) ** 2 + ((LAT - lat_hg) / 6.0) ** 2
+        dhu = ((LON - lon_hu) / 13.0) ** 2 + ((LAT - lat_hu) / 9.5) ** 2
 
-        mslp = 1014.0 - (34.0 + 0.08 * ore) * np.exp(-d1) - 24.0 * np.exp(-d2) + 16.0 * np.exp(-dh1) + 14.0 * np.exp(-dhg)
-        onda_1 = 6.5 * np.exp(-((LON - (lon_l1 + 6.0)) / 14.0) ** 2) * np.exp(-((LAT - 52.0) / 13.0) ** 2)
-        salto_freddo_1 = -6.5 * np.tanh((LON - (lon_l1 - 4.0) + 0.45 * (LAT - 54.0)) / 4.2) * np.exp(-((LAT - 49.0) / 15.0) ** 2)
-        salto_freddo_2 = -5.5 * np.tanh((LON - (lon_l2 - 2.0) + 0.40 * (LAT - 53.0)) / 4.0) * np.exp(-((LAT - 53.0) / 11.0) ** 2)
-        T_850 = 10.0 - 0.56 * (LAT - 35.0) + onda_1 + salto_freddo_1 + salto_freddo_2
+        mslp = (
+            1014.0
+            - (34.0 + 0.08 * ore) * np.exp(-d1)
+            - 24.0 * np.exp(-d2)
+            - 24.0 * np.exp(-du)
+            + 16.0 * np.exp(-dh1)
+            + 14.0 * np.exp(-dhg)
+            + 20.0 * np.exp(-dhu)
+        )
+
+        # Lingua calda (TROWAL / settore caldo) verso NE su Atlantico ed Europa orientale
+        lingua_calda_1 = 9.0 * np.exp(-((LON - (lon_l1 + 7.5) + 0.55 * (LAT - 55.0)) / 5.2) ** 2) * np.exp(-((LAT - 53.0) / 11.5) ** 2)
+        lingua_calda_u = 8.0 * np.exp(-((LON - (lon_lu + 6.5) + 0.50 * (LAT - 56.0)) / 5.2) ** 2) * np.exp(-((LAT - 54.0) / 11.0) ** 2)
+        salto_freddo_1 = -6.0 * np.tanh((LON - (lon_l1 - 3.5) + 0.42 * (LAT - 53.0)) / 4.0) * np.exp(-((LAT - 49.0) / 14.0) ** 2)
+        salto_freddo_u = -5.5 * np.tanh((LON - (lon_lu - 3.0) + 0.40 * (LAT - 54.0)) / 4.2) * np.exp(-((LAT - 51.0) / 12.0) ** 2)
+        T_850 = 10.0 - 0.54 * (LAT - 35.0) + lingua_calda_1 + lingua_calda_u + salto_freddo_1 + salto_freddo_u
 
         RH_850 = np.clip(
-            58.0
-            + 34.0 * np.exp(-((LON - (lon_l1 - 3.5) + 0.45 * (LAT - 54.0)) / 5.5) ** 2)
-            + 30.0 * np.exp(-((LON - (lon_l1 + 8.0) - 0.35 * (LAT - 56.0)) / 6.0) ** 2)
-            + 26.0 * np.exp(-((LON - (lon_l2 - 1.5) + 0.40 * (LAT - 53.0)) / 5.5) ** 2),
+            56.0
+            + 36.0 * np.exp(-((LON - (lon_l1 - 3.0) + 0.42 * (LAT - 53.0)) / 5.2) ** 2)
+            + 34.0 * np.exp(-((LON - (lon_l1 + 7.5) + 0.55 * (LAT - 55.0)) / 5.5) ** 2)
+            + 32.0 * np.exp(-((LON - (lon_lu + 6.0) + 0.50 * (LAT - 56.0)) / 5.5) ** 2)
+            + 28.0 * np.exp(-((LON - (lon_l2 - 1.5) + 0.40 * (LAT - 53.0)) / 5.5) ** 2),
             20.0,
             98.0,
         )
@@ -226,11 +250,48 @@ def calcola_theta_e_850(T_850, RH_850):
     return theta * np.exp((2.5e6 * r) / (1004.0 * T_k))
 
 
-def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, sigma=2.5, soglia_grad=None, soglia_v=1.2):
+def _classifica_punto(vx, vy, nx, ny, lap_theta, mslp_val, minimi_xy, x, y, soglia_v=1.1):
     """
-    Rileva i fronti con il Thermal Front Parameter (TFP) di Hewson (1998)
-    usando una soglia adattiva (82° percentile di |grad(tau)|) per evitare
-    mappe vuote o troppo affollate sia su dati GFS sia su campi sintetici.
+    Classifica un punto lungo la linea frontale in:
+      - 'occluso'    : vicino a un minimo depressionario (< 998 hPa, raggio <= 11°)
+                       e lungo la cresta calda (laplaciano negativo di theta_e, TROWAL)
+      - 'freddo'     : vento a 850 hPa che spinge dall'aria fredda verso la calda (vn > soglia_v)
+      - 'caldo'      : vento a 850 hPa che spinge dall'aria calda verso la fredda (vn < -soglia_v)
+      - 'stazionario': componente normale debole (|vn| <= soglia_v)
+    """
+    vicino_minimo = any(((x - mx) ** 2 + (y - my) ** 2) <= 11.5 ** 2 for mx, my in minimi_xy)
+    if vicino_minimo and mslp_val < 1004.0 and lap_theta < -1.5e-11:
+        return "occluso"
+
+    # Versore n = grad(theta_e)/|grad(theta_e)| punta dal freddo al caldo:
+    # vn = v . n > 0 => aria fredda avanza verso aria calda (fronte freddo)
+    # vn = v . n < 0 => aria calda avanza verso aria fredda (fronte caldo)
+    vn = vx * nx + vy * ny
+    if vn > soglia_v:
+        return "freddo"
+    if vn < -soglia_v:
+        return "caldo"
+    return "stazionario"
+
+
+def _spezza_per_tipo(seg, etichette, min_punti=5):
+    """Divide una polilinea in sotto-segmenti omogenei per tipo di fronte."""
+    risultati = []
+    inizio = 0
+    for i in range(1, len(seg) + 1):
+        if i == len(seg) or etichette[i] != etichette[inizio]:
+            tratto = seg[inizio:min(i + 1, len(seg))]
+            if len(tratto) >= min_punti:
+                risultati.append((etichette[inizio], tratto))
+            inizio = i
+    return risultati
+
+
+def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigma=2.5, soglia_grad=None, soglia_v=1.1):
+    """
+    Rileva i fronti con il Thermal Front Parameter (TFP) di Hewson (1998) e li suddivide
+    punto per punto in fronti freddi, caldi, occlusi (cresta calda TROWAL presso i minimi)
+    e stazionari, così da rappresentare correttamente anche i settori caldi e le occlusioni.
     """
     LON, LAT = np.meshgrid(lon, lat)
     theta_e = calcola_theta_e_850(T_850, RH_850)
@@ -250,67 +311,85 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, sigma=2.5, sogl
     dmag_dy, dmag_dx = np.gradient(mag_grad)
     dmag_dx = dmag_dx / dlon_m
     dmag_dy = dmag_dy / dlat_m
-
     tfp = -(dmag_dx * nx + dmag_dy * ny)
     tfp_smooth = gaussian_filter(tfp, sigma=1.2)
 
+    # Laplaciano di tau per individuare la cresta calda (TROWAL) tipica dei fronti occlusi
+    d2x = np.gradient(dtau_dx, axis=1) / dlon_m
+    d2y = np.gradient(dtau_dy, axis=0) / dlat_m
+    lap_tau = gaussian_filter(d2x + d2y, sigma=1.5)
+
+    minimi_xy = []
+    if mslp is not None:
+        mslp_s = gaussian_filter(mslp, sigma=1.1)
+        min_mask = (mslp_s == minimum_filter(mslp_s, size=19)) & (mslp_s < 1004.0)
+        for iy, ix in zip(*np.where(min_mask)):
+            minimi_xy.append((float(lon[ix]), float(lat[iy])))
+
     if soglia_grad is None:
-        soglia_eff = max(1.2e-5, float(np.nanpercentile(mag_grad, 82)))
+        soglia_eff = max(1.1e-5, float(np.nanpercentile(mag_grad, 80)))
     else:
         soglia_eff = float(soglia_grad)
 
-    soglia_tfp = float(np.nanpercentile(np.abs(tfp_smooth[mag_grad > soglia_eff]), 35)) if np.any(mag_grad > soglia_eff) else 1e-11
-    campo_frontale = np.where((mag_grad > soglia_eff) & (tfp_smooth > soglia_tfp), tfp_smooth, np.nan)
-
-    # Avvezione termica proiettata lungo +grad(tau): positiva = caldo, negativa = freddo
-    vf = -(u_850 * nx + v_850 * ny)
+    mask_zona = mag_grad > soglia_eff
+    soglia_tfp = float(np.nanpercentile(np.abs(tfp_smooth[mask_zona]), 32)) if np.any(mask_zona) else 1e-11
+    campo_frontale = np.where(mask_zona & (tfp_smooth > soglia_tfp), tfp_smooth, np.nan)
 
     fig_tmp, ax_tmp = plt.subplots()
-    livello = float(np.nanpercentile(campo_frontale, 55)) if np.any(np.isfinite(campo_frontale)) else 0.0
+    livello = float(np.nanpercentile(campo_frontale, 52)) if np.any(np.isfinite(campo_frontale)) else 0.0
     cs = ax_tmp.contour(lon, lat, campo_frontale, levels=[livello])
     segmenti_raw = cs.allsegs[0] if cs.allsegs else []
     plt.close(fig_tmp)
 
     fronti = []
     for seg in segmenti_raw:
-        if len(seg) < 8:
+        if len(seg) < 7:
             continue
-        ix = np.clip(np.searchsorted(lon, seg[:, 0]), 0, len(lon) - 1)
-        iy = np.clip(np.searchsorted(lat, seg[:, 1]), 0, len(lat) - 1)
-        v_media = float(np.nanmean(vf[iy, ix]))
-        if np.isnan(v_media):
-            continue
-        if v_media > soglia_v:
-            fronti.append(("freddo", seg))
-        elif v_media < -soglia_v:
-            fronti.append(("caldo", seg))
-        else:
-            fronti.append(("stazionario", seg))
+        etichette = []
+        for px, py in seg:
+            ix = int(np.clip(np.searchsorted(lon, px), 0, len(lon) - 1))
+            iy = int(np.clip(np.searchsorted(lat, py), 0, len(lat) - 1))
+            p_val = float(mslp[iy, ix]) if mslp is not None else 1013.0
+            tipo = _classifica_punto(
+                float(u_850[iy, ix]),
+                float(v_850[iy, ix]),
+                float(nx[iy, ix]),
+                float(ny[iy, ix]),
+                float(lap_tau[iy, ix]),
+                p_val,
+                minimi_xy,
+                float(px),
+                float(py),
+                soglia_v=soglia_v,
+            )
+            etichette.append(tipo)
+        fronti.extend(_spezza_per_tipo(seg, etichette, min_punti=5))
     return fronti
 
 
 def _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj):
-    """Individua e disegna i principali minimi (B) e massimi (A) di pressione."""
+    """Individua e disegna i principali minimi (B) e massimi (A) fino agli Urali."""
     finestra = 19
-    min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1006.0)
-    max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1022.0)
+    min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1008.0)
+    max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1020.0)
 
     for iy, ix in zip(*np.where(min_mask)):
-        if 3 <= iy < len(lat) - 3 and 3 <= ix < len(lon) - 3:
+        if 2 <= iy < len(lat) - 2 and 2 <= ix < len(lon) - 2:
             val = int(round(mslp_smooth[iy, ix]))
-            ax.text(lon[ix], lat[iy], f"B\n{val}", color="#b91c1c", fontsize=9.5, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.72, "edgecolor": "none"}, **kw_proj)
+            ax.text(lon[ix], lat[iy], f"B\n{val}", color="#b91c1c", fontsize=9.2, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.74, "edgecolor": "none"}, **kw_proj)
 
     for iy, ix in zip(*np.where(max_mask)):
-        if 3 <= iy < len(lat) - 3 and 3 <= ix < len(lon) - 3:
+        if 2 <= iy < len(lat) - 2 and 2 <= ix < len(lon) - 2:
             val = int(round(mslp_smooth[iy, ix]))
-            ax.text(lon[ix], lat[iy], f"A\n{val}", color="#1d4ed8", fontsize=9.5, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.72, "edgecolor": "none"}, **kw_proj)
+            ax.text(lon[ix], lat[iy], f"A\n{val}", color="#1d4ed8", fontsize=9.2, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.15", "facecolor": "white", "alpha": 0.74, "edgecolor": "none"}, **kw_proj)
 
 
 def _elementi_legenda():
     return [
         Line2D([0], [0], color="#0044cc", lw=2.2, label="Fronte freddo"),
         Line2D([0], [0], color="#cc1111", lw=2.2, label="Fronte caldo"),
-        Line2D([0], [0], color="#6a3d9a", lw=2.0, label="Fronte stazionario"),
+        Line2D([0], [0], color="#7b2cbf", lw=2.2, label="Fronte occluso"),
+        Line2D([0], [0], color="#5a6270", lw=1.9, ls="-.", label="Fronte stazionario"),
         Line2D([0], [0], color="#2b2b2b", lw=1.0, label="Isobare MSLP (4 hPa)"),
         Line2D([0], [0], color="#111111", lw=1.4, ls="--", label="Isoterma 0 °C (850 hPa)"),
         Line2D([0], [0], color="#b2182b", lw=0.9, ls="--", label="Isoterme > 0 °C / < 0 °C (blu)"),
@@ -345,19 +424,19 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
     ax.clabel(cs_t, fmt="%d°C", fontsize=6.5, inline=True)
 
     mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.1)
-    livelli_p = np.arange(940, 1052, 4)
+    livelli_p = np.arange(940, 1056, 4)
     cs_p = ax.contour(lon, lat, mslp_smooth, levels=livelli_p, colors="#2b2b2b", linewidths=0.95, zorder=4, **kw_proj)
     ax.clabel(cs_p, fmt="%d", fontsize=7, inline=True)
     _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj)
 
-    passo_lon = max(1, len(lon) // 20)
+    passo_lon = max(1, len(lon) // 22)
     passo_lat = max(1, len(lat) // 14)
     LON, LAT = np.meshgrid(lon, lat)
     u_kt = campo["u_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS
     v_kt = campo["v_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS
-    ax.barbs(LON[::passo_lat, ::passo_lon], LAT[::passo_lat, ::passo_lon], u_kt, v_kt, length=5.0, linewidth=0.6, barbcolor="#2c3e50", flagcolor="#2c3e50", sizes={"emptybarb": 0.12, "spacing": 0.16, "height": 0.42}, zorder=5, **kw_proj)
+    ax.barbs(LON[::passo_lat, ::passo_lon], LAT[::passo_lat, ::passo_lon], u_kt, v_kt, length=4.8, linewidth=0.58, barbcolor="#2c3e50", flagcolor="#2c3e50", sizes={"emptybarb": 0.12, "spacing": 0.16, "height": 0.42}, zorder=5, **kw_proj)
 
-    fronti = rileva_linee_frontali(lon, lat, campo["T_850"], campo["RH_850"], campo["u_850"], campo["v_850"])
+    fronti = rileva_linee_frontali(lon, lat, campo["T_850"], campo["RH_850"], campo["u_850"], campo["v_850"], mslp=mslp_smooth)
     for tipo, seg in fronti:
         if tipo == "freddo":
             effetti = [ColdFront(size=6, spacing=1.6)] if HAS_METPY else None
@@ -365,12 +444,15 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
         elif tipo == "caldo":
             effetti = [WarmFront(size=6, spacing=1.6)] if HAS_METPY else None
             ax.plot(seg[:, 0], seg[:, 1], color="#cc1111", linewidth=2.1, path_effects=effetti, zorder=6, **kw_proj)
+        elif tipo == "occluso":
+            effetti = [OccludedFront(size=6, spacing=1.6)] if HAS_METPY else None
+            ax.plot(seg[:, 0], seg[:, 1], color="#7b2cbf", linewidth=2.1, path_effects=effetti, zorder=6, **kw_proj)
         else:
             effetti = [StationaryFront(size=6, spacing=1.6)] if HAS_METPY else None
-            ax.plot(seg[:, 0], seg[:, 1], color="#6a3d9a", linewidth=1.9, path_effects=effetti, zorder=6, **kw_proj)
+            ax.plot(seg[:, 0], seg[:, 1], color="#5a6270", linewidth=1.8, path_effects=effetti, zorder=6, **kw_proj)
 
     if mostra_legenda:
-        ax.legend(handles=_elementi_legenda(), loc="lower left", fontsize=7.2, framealpha=0.88, ncol=2)
+        ax.legend(handles=_elementi_legenda(), loc="lower left", fontsize=7.0, framealpha=0.90, ncol=2)
 
     ax.set_title(titolo, fontsize=10.5, fontweight="bold", pad=12)
 
@@ -385,24 +467,25 @@ def genera_tre_mappe(cartella_output="mappe_fronti"):
         print(f"Uso fallback sintetico: {exc}")
         lon, lat, dati, etichetta_run = genera_campi_sintetici()
 
-    proiezione = ccrs.LambertConformal(central_longitude=-15.0, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
+    proiezione = ccrs.LambertConformal(central_longitude=-3.5, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
 
     for ore, etichetta in SCADENZE:
-        fig, ax = plt.subplots(figsize=(11.5, 7.2), dpi=160, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+        fig, ax = plt.subplots(figsize=(12.2, 7.2), dpi=160, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
         disegna_pannello(ax, lon, lat, dati[ore], f"{etichetta_run} — {etichetta}", mostra_legenda=True)
         fig.tight_layout()
         fig.savefig(out / f"fronti_t{ore:02d}h.png", dpi=160)
         plt.close(fig)
 
-    fig, assi = plt.subplots(1, 3, figsize=(21.5, 6.6), dpi=150, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+    fig, assi = plt.subplots(1, 3, figsize=(22.5, 6.6), dpi=150, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
     for ax, (ore, etichetta) in zip(assi, SCADENZE):
         disegna_pannello(ax, lon, lat, dati[ore], etichetta, mostra_legenda=False)
-    fig.legend(handles=_elementi_legenda(), loc="lower center", ncol=7, fontsize=8.0, framealpha=0.9)
+    fig.legend(handles=_elementi_legenda(), loc="lower center", ncol=4, fontsize=8.0, framealpha=0.9)
     fig.suptitle(f"Fronti meteorologici, MSLP (hPa), barbe vento 10 m (kt) e isoterme a 850 hPa — {etichetta_run}", fontsize=13, fontweight="bold", y=0.98)
-    fig.tight_layout(rect=[0, 0.05, 1, 0.94])
+    fig.tight_layout(rect=[0, 0.06, 1, 0.94])
     fig.savefig(out / "fronti_analisi_24h_48h.png", dpi=150)
     plt.close(fig)
 
 
 if __name__ == "__main__":
     genera_tre_mappe()
+
