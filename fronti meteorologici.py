@@ -6,16 +6,16 @@ Carta sinottica automatica multi-livello su dati REALI GFS (AWS S3 0.25°, NOAA 
     12°N .. 88°N) così le isobare MSLP (ogni 4 hPa) coprono tutta la mappa senza buchi.
   - Isoterme a 850 hPa a passo 10 °C (-30, -20, -10, 0, +10, +20, +30 °C) con scala degradante.
   - Barbe del vento al suolo (10 m) in nodi, bianche con contorno scuro sottile.
-  - Motore frontale multi-livello su griglia metrica isotropa (Lambert Conformal, 35 km):
+  - Motore frontale multi-livello v2 su griglia metrica isotropa (Lambert Conformal, 35 km):
       1. Campo termodinamico composito della bassa troposfera:
            tau = 0.25 * theta_e(925) + 0.50 * theta_e(850) + 0.25 * theta_e(700)
-      2. Interpolazione su griglia metrica regolare (dx = dy = 35 km) per evitare distorsioni
-         alle alte latitudini tra 30°N e 78°N.
-      3. Estrazione continua dello zero-crossing di Hewson (1998) sul lato caldo della fascia
-         baroclina senza tagliare il campo con NaN prima di contour, filtrata poi lungo la curva
-         con tolleranza ai micro-buchi interni.
-      4. Classificazione con isteresi in occluso, freddo, caldo e stazionario, unione dei tratti
-         vicini (stitching), levigatura B-spline cubica e orientamento dei simboli nel piano proiettato.
+         per individuare la fascia baroclina di Hewson (1998) senza rumore superficiale.
+      2. Filtro anti-anticiclone: esclude nuclei di alta pressione (MSLP >= 1028 hPa) e zone
+         prive di vorticità relativa ciclonica nei bassi strati (zeta_850_925 > 1.0e-5 s^-1).
+      3. Classificazione freddo/caldo/stazionario basata sul vento medio 925-850 hPa (più fedele
+         allo spostamento al suolo rispetto al 700 hPa) con isteresi rafforzata (soglia_in = 2.0 m/s).
+      4. Rilevamento occlusioni esteso ai vortici maturi (p < 1010 hPa, raggio 1250 km dal minimo,
+         laplaciano di tau < -3.0e-12 e curvatura ciclonica della pressione lap_p > 0).
 """
 
 from datetime import datetime, timedelta, timezone
@@ -440,7 +440,7 @@ def _orienta_simboli_piano_metrico(seg_xy, nx_arr, ny_arr, u_arr, v_arr, tipo):
     la normale destra rispetto al moto da i a i+1 è (ty, -tx).
       - freddo: triangoli verso l'aria più calda (+grad(tau) = (nx, ny)).
       - caldo: semicerchi verso l'aria più fredda (-grad(tau) = (-nx, -ny)).
-      - occluso / stazionario: lungo il vento medio composito.
+      - occluso / stazionario: lungo il vento medio nei bassi strati.
     """
     if len(seg_xy) < 3:
         return seg_xy
@@ -460,7 +460,7 @@ def _orienta_simboli_piano_metrico(seg_xy, nx_arr, ny_arr, u_arr, v_arr, tipo):
     return seg_xy
 
 
-def _unisci_segmenti_xy(fronti, soglia_m=320_000.0):
+def _unisci_segmenti_xy(fronti, soglia_m=380_000.0):
     """Unisce tratti dello stesso tipo vicini nel piano metrico."""
     uniti = list(fronti)
     cambiato = True
@@ -489,8 +489,8 @@ def _unisci_segmenti_xy(fronti, soglia_m=320_000.0):
     return uniti
 
 
-def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.55, soglia_out=0.80):
-    """Classifica ogni punto lungo la curva evitando sfarfallii tra freddo/caldo/stazionario."""
+def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=2.0, soglia_out=0.95):
+    """Classifica ogni punto lungo la curva evitando inversioni spurie freddo/caldo."""
     stato = "stazionario"
     out = []
     for vn, is_occ in zip(vn_seq, occ_seq):
@@ -515,7 +515,7 @@ def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.55, soglia_out=0.80):
     return out
 
 
-def _estrai_sottosequenze(maschera_bool, min_punti=4, gap_max=2):
+def _estrai_sottosequenze(maschera_bool, min_punti=5, gap_max=3):
     """Ritorna intervalli (inizio, fine) tollerando piccoli buchi interni fino a gap_max celle."""
     n = len(maschera_bool)
     m = maschera_bool.copy()
@@ -547,11 +547,14 @@ def _estrai_sottosequenze(maschera_bool, min_punti=4, gap_max=2):
 
 def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, passo_km=35.0):
     """
-    Rilevamento frontale multi-livello (925, 850, 700 hPa + spessore 1000-500 hPa)
+    Rilevamento frontale multi-livello v2 (925, 850, 700 hPa + spessore 1000-500 hPa)
     su piano metrico isotropo (dx = dy = 35 km) nella stessa proiezione della mappa:
-      1. Zero-crossing continuo di Hewson (1998) senza mascherare prima di contour.
-      2. Potatura successiva lungo la curva con tolleranza ai micro-buchi.
-      3. Classificazione con isteresi e orientamento diretto nel piano proiettato.
+      1. Zero-crossing continuo di Hewson (1998) sul campo composito 925-700 hPa.
+      2. Filtro anti-anticiclone: MSLP < 1028 hPa e vorticità relativa ciclonica 925-850 hPa
+         zeta > 1.0e-5 s^-1 per ripulire i nuclei di alta pressione (es. Azzorre).
+      3. Avvezione normale al fronte valutata sul vento medio 925-850 hPa con isteresi rafforzata.
+      4. Occlusioni estese ai vortici maturi (p < 1010 hPa, raggio 1250 km, lap_tau < -3.0e-12
+         e curvatura ciclonica della pressione lap_p > 0).
     """
     if not HAS_CARTOPY or proiezione is None:
         return []
@@ -561,12 +564,13 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         te_850 = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
         te_700 = calcola_theta_e_livello(campo["T_700"], campo["RH_700"], 700.0)
         theta_comp = 0.25 * te_925 + 0.50 * te_850 + 0.25 * te_700
-        u_comp = 0.25 * campo["u_925"] + 0.50 * campo["u_850"] + 0.25 * campo["u_700"]
-        v_comp = 0.25 * campo["v_925"] + 0.50 * campo["v_850"] + 0.25 * campo["v_700"]
+        # Vento nei bassi strati (925-850 hPa) per lo spostamento effettivo dei fronti al suolo
+        u_low = 0.50 * campo["u_925"] + 0.50 * campo["u_850"]
+        v_low = 0.50 * campo["v_925"] + 0.50 * campo["v_850"]
     else:
         theta_comp = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
-        u_comp = campo["u_850"]
-        v_comp = campo["v_850"]
+        u_low = campo["u_850"]
+        v_low = campo["v_850"]
 
     dz_raw = campo.get("spessore_1000_500", np.full_like(theta_comp, 5400.0))
     mslp_raw = mslp_smooth if mslp_smooth is not None else campo["mslp"]
@@ -597,8 +601,8 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
     dz_p = gaussian_filter(np.nan_to_num(_interp_su_piano(dz_raw), nan=5400.0), sigma=3.2)
     mslp_p = gaussian_filter(np.nan_to_num(_interp_su_piano(mslp_raw), nan=1013.0), sigma=2.0)
 
-    u_g = gaussian_filter(np.nan_to_num(_interp_su_piano(u_comp), nan=0.0), sigma=2.5)
-    v_g = gaussian_filter(np.nan_to_num(_interp_su_piano(v_comp), nan=0.0), sigma=2.5)
+    u_g = gaussian_filter(np.nan_to_num(_interp_su_piano(u_low), nan=0.0), sigma=2.4)
+    v_g = gaussian_filter(np.nan_to_num(_interp_su_piano(v_low), nan=0.0), sigma=2.4)
     u_p, v_p = proiezione.transform_vectors(geo, LON_P, LAT_P, u_g, v_g)
 
     dtau_dy, dtau_dx = np.gradient(tau, ds_m, ds_m)
@@ -618,11 +622,20 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
     d2y = np.gradient(dtau_dy, ds_m, axis=0)
     lap_tau = gaussian_filter(d2x + d2y, sigma=1.6)
 
+    # Laplaciano della pressione MSLP (positivo nelle saccature e attorno ai minimi)
+    dp_dy, dp_dx = np.gradient(mslp_p, ds_m, ds_m)
+    lap_p = gaussian_filter(
+        np.gradient(dp_dx, ds_m, axis=1) + np.gradient(dp_dy, ds_m, axis=0),
+        sigma=1.6,
+    )
+
     du_dy, du_dx = np.gradient(u_p, ds_m, ds_m)
     dv_dy, dv_dx = np.gradient(v_p, ds_m, ds_m)
+    # Vorticità relativa nei bassi strati (positiva = ciclonica nell'emisfero nord)
+    zeta_low = gaussian_filter(dv_dx - du_dy, sigma=1.8)
     frontogenesi = -((nx ** 2) * du_dx + (ny ** 2) * dv_dy + nx * ny * (du_dy + dv_dx)) * mag_grad
 
-    min_mask = (mslp_p == minimum_filter(mslp_p, size=19)) & (mslp_p < 1008.0)
+    min_mask = (mslp_p == minimum_filter(mslp_p, size=19)) & (mslp_p < 1010.0)
     minimi_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in zip(*np.where(min_mask))]
 
     in_dominio = (
@@ -654,6 +667,7 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         dz_s = _campiona(grad_dz, seg_xy)
         tfp_s = _campiona(tfp, seg_xy)
         fg_s = _campiona(frontogenesi, seg_xy)
+        zeta_s = _campiona(zeta_low, seg_xy)
         dom_s = _campiona(in_dominio.astype(float), seg_xy) > 0.5
         gro_s = _campiona(groenlandia_interna.astype(float), seg_xy) > 0.5
         p_s = _campiona(mslp_p, seg_xy)
@@ -661,7 +675,8 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         attivo = (
             dom_s
             & (~gro_s)
-            & (p_s < 1038.0)
+            & (p_s < 1028.0)
+            & (zeta_s > 1.0e-5)
             & (mg_s > soglia_grad)
             & (dz_s > soglia_dz)
             & (tfp_s > 0.0)
@@ -679,15 +694,18 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
             u_s = _campiona(u_p, sub_xy)
             v_s = _campiona(v_p, sub_xy)
             lap_s = _campiona(lap_tau, sub_xy)
+            lapp_s = _campiona(lap_p, sub_xy)
             p_sub = _campiona(mslp_p, sub_xy)
 
             vn_seq = u_s * nx_s + v_s * ny_s
             occ_seq = []
             for k, (px, py) in enumerate(sub_xy):
-                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 950_000.0 ** 2 for mx, my in minimi_xy)
-                occ_seq.append(bool(vicino_min and p_sub[k] < 1008.0 and lap_s[k] < -5.5e-12))
+                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_250_000.0 ** 2 for mx, my in minimi_xy)
+                occ_seq.append(
+                    bool(vicino_min and p_sub[k] < 1010.0 and lap_s[k] < -3.0e-12 and lapp_s[k] > 0.0)
+                )
 
-            etichette = _classifica_con_isteresi(vn_seq, occ_seq)
+            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=2.0, soglia_out=0.95)
             inizio = 0
             for k in range(1, len(sub_xy) + 1):
                 if k == len(sub_xy) or etichette[k] != etichette[inizio]:
@@ -701,7 +719,7 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
                         continue
                     fronti_grezzi.append((tipo_tratto, tratto))
 
-    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=320_000.0)
+    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=380_000.0)
     fronti = []
     for tipo_tratto, tratto_xy in fronti_uniti:
         tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=60.0, passo_km=passo_km)
@@ -926,6 +944,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
