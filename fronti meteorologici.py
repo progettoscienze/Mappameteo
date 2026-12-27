@@ -1,19 +1,20 @@
 """
-Analisi e previsione sinottica automatica in stile Met Office:
-  - Dominio: dal Mare del Labrador e Groenlandia fino agli Urali (-72°W .. 65°E, 32°N .. 78°N)
-  - Dati reali GFS scaricati da NOAA NOMADS con passaggio automatico ad API JSON Open-Meteo
-    (GFS reale, senza chiavi né GRIB2) se NOMADS non risponde
-  - Isobare MSLP continue e uniformi su tutta la mappa (ogni 4 hPa) senza buchi
-  - Isoterme a 850 hPa tratteggiate (ogni 4 °C, 0 °C evidenziata)
-  - Barbe del vento al suolo (10 m) in nodi (mezza = 5 kt, intera = 10 kt, triangolo = 50 kt)
-  - Fronti caldi (rosso + semicerchi), freddi (blu + triangoli), occlusi (magenta + misti)
-    e stazionari (grigio-blu tratteggiato) con TFP di Hewson + vorticità a 850 hPa
-    + levigatura B-spline e orientamento automatico dei simboli MetPy
+Carta sinottica automatica basata ESCLUSIVAMENTE su dati reali GFS (nessun dato finto/sintetico):
+  1. Sorgente primaria: GFS 0.25° da AWS Open Data S3 (noaa-gfs-bdp-pds, download selettivo via .idx)
+  2. Sorgente secondaria: GFS 0.50° da NOAA NOMADS (filter_gfs_0p50.pl)
+  3. Sorgente terziaria: GFS reale da API JSON Open-Meteo (senza GRIB2 né chiavi API)
+Se tutte e tre le sorgenti reali falliscono, lo script termina con errore esplicito (exit code != 0)
+così GitHub Actions segnala subito il problema e NON sovrascrive mai le mappe con dati inventati.
+
+Dominio visibile: dal Mare del Labrador e Groenlandia fino agli Urali (-72°W .. 68°E, 30°N .. 78°N)
+Margine di calcolo esteso: -84°W .. 82°E, 22°N .. 85°N (isobare continue anche su Russia e Urali)
+Scadenze: Analisi (T + 00 h), Previsione +24 h, Previsione +48 h.
 """
 
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sys
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import numpy as np
@@ -38,30 +39,78 @@ except ImportError:
     HAS_METPY = False
 
 
-DOMINIO_LON = (-72.0, 65.0)
-DOMINIO_LAT = (32.0, 78.0)
+DOMINIO_LON = (-72.0, 68.0)
+DOMINIO_LAT = (30.0, 78.0)
+
+FETCH_LON = (-84.0, 82.0)
+FETCH_LAT = (22.0, 85.0)
+
 SCADENZE = [
     (0, "Analisi (T + 00 h)"),
-    (24, "Previsione a 24 ore (T + 24 h)"),
-    (48, "Previsione a 48 ore (T + 48 h)"),
+    (24, "Previsione +24 h"),
+    (48, "Previsione +48 h"),
 ]
 MS_TO_KNOTS = 1.9438444924
 
 
+def _parsa_indice_grib(testo_idx):
+    """Estrae i byte-range dei soli 7 campi GFS necessari dal file .idx."""
+    righe = [r.strip() for r in testo_idx.splitlines() if r.strip()]
+    voci = []
+    for r in righe:
+        parti = r.split(":")
+        if len(parti) >= 5:
+            voci.append((int(parti[1]), parti[3], parti[4]))
+
+    target = {
+        ("PRMSL", "mean sea level"),
+        ("TMP", "850 mb"),
+        ("RH", "850 mb"),
+        ("UGRD", "850 mb"),
+        ("VGRD", "850 mb"),
+        ("UGRD", "10 m above ground"),
+        ("VGRD", "10 m above ground"),
+    }
+    ranges = []
+    for i, (offset, var, lev) in enumerate(voci):
+        if (var, lev) in target:
+            fine = voci[i + 1][0] - 1 if i + 1 < len(voci) else ""
+            ranges.append((offset, fine))
+    return ranges
+
+
 def _estrai_griglia_da_grib(percorso_grib):
-    """Legge da un file GRIB2 GFS (0.5°) i campi necessari sul dominio."""
+    """Legge i 7 campi dal file GRIB2 usando indexpath='' per evitare conflitti di cache."""
     import cfgrib
 
-    ds_850 = cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "isobaricInhPa", "level": 850})
-    ds_mslp = cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "meanSea"})
-    ds_10m = cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "heightAboveGround", "level": 10})
+    kw_base = {"backend_kwargs": {"indexpath": ""}}
+    ds_850 = cfgrib.open_dataset(
+        percorso_grib,
+        filter_by_keys={"typeOfLevel": "isobaricInhPa", "level": 850},
+        **kw_base,
+    )
+    ds_mslp = cfgrib.open_dataset(
+        percorso_grib,
+        filter_by_keys={"typeOfLevel": "meanSea"},
+        **kw_base,
+    )
+    ds_10m = cfgrib.open_dataset(
+        percorso_grib,
+        filter_by_keys={"typeOfLevel": "heightAboveGround", "level": 10},
+        **kw_base,
+    )
 
     def _normalizza(ds):
         lon_name = "longitude" if "longitude" in ds.coords else "lon"
         lat_name = "latitude" if "latitude" in ds.coords else "lat"
         lon_vals = ((ds[lon_name].values + 180.0) % 360.0) - 180.0
         ds = ds.assign_coords({lon_name: lon_vals}).sortby(lon_name).sortby(lat_name)
-        return ds.sel({lon_name: slice(DOMINIO_LON[0], DOMINIO_LON[1]), lat_name: slice(DOMINIO_LAT[0], DOMINIO_LAT[1])})
+        return ds.sel(
+            {
+                lon_name: slice(FETCH_LON[0], FETCH_LON[1]),
+                lat_name: slice(FETCH_LAT[0], FETCH_LAT[1]),
+            }
+        )
 
     ds_850 = _normalizza(ds_850)
     ds_mslp = _normalizza(ds_mslp)
@@ -81,6 +130,10 @@ def _estrai_griglia_da_grib(percorso_grib):
     u10 = ds_10m["u10"].values.astype(float)
     v10 = ds_10m["v10"].values.astype(float)
 
+    ds_850.close()
+    ds_mslp.close()
+    ds_10m.close()
+
     return lon, lat, {
         "T_850": t850,
         "RH_850": rh850,
@@ -92,17 +145,64 @@ def _estrai_griglia_da_grib(percorso_grib):
     }
 
 
-def scarica_gfs_reale(cartella_cache="cache_gfs"):
-    """Scarica da NOAA NOMADS (gfs.0p50) la corsa sinottica più recente disponibile."""
+def scarica_gfs_aws_s3(cartella_cache="cache_gfs"):
+    """Scarica GFS 0.25° reale dal bucket pubblico AWS S3 di NOAA (noaa-gfs-bdp-pds)."""
+    cache = Path(cartella_cache)
+    cache.mkdir(parents=True, exist_ok=True)
+
+    adesso = datetime.now(timezone.utc) - timedelta(hours=3, minutes=30)
+    ora_ciclo = (adesso.hour // 6) * 6
+    base = adesso.replace(hour=ora_ciclo, minute=0, second=0, microsecond=0)
+    candidati = [base - timedelta(hours=6 * k) for k in range(6)]
+
+    for run_dt in candidati:
+        ymd = run_dt.strftime("%Y%m%d")
+        hh = run_dt.strftime("%H")
+        try:
+            dati = {}
+            lon_ref = None
+            lat_ref = None
+            for ore, _ in SCADENZE:
+                fhr = f"{ore:03d}"
+                base_obj = f"https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fhr}"
+                req_idx = Request(f"{base_obj}.idx", headers={"User-Agent": "Mozilla/5.0 Mappameteo"})
+                with urlopen(req_idx, timeout=25) as resp:
+                    testo_idx = resp.read().decode("utf-8", errors="ignore")
+                ranges = _parsa_indice_grib(testo_idx)
+                if len(ranges) < 7:
+                    raise RuntimeError(f"Indice incompleto ({len(ranges)}/7 campi)")
+
+                buffer = bytearray()
+                for start, end in ranges:
+                    hdr_range = f"bytes={start}-{end}" if end != "" else f"bytes={start}-"
+                    req_part = Request(base_obj, headers={"User-Agent": "Mozilla/5.0 Mappameteo", "Range": hdr_range})
+                    with urlopen(req_part, timeout=30) as resp:
+                        buffer.extend(resp.read())
+
+                file_grib = cache / f"aws_gfs_{ymd}_{hh}_f{fhr}.grib2"
+                file_grib.write_bytes(bytes(buffer))
+                lon_full, lat_full, campo = _estrai_griglia_da_grib(file_grib)
+                dati[ore] = {k: v[::2, ::2] for k, v in campo.items()}
+                lon_ref = lon_full[::2]
+                lat_ref = lat_full[::2]
+            print(f"[OK] Scaricato GFS 0.25° reale da AWS S3 — corsa {ymd} {hh} UTC")
+            return lon_ref, lat_ref, dati, run_dt, "GFS 0.25° (NOAA/AWS)"
+        except Exception as exc:
+            print(f"[INFO] AWS S3 corsa {ymd} {hh}Z non disponibile: {exc}", flush=True)
+    raise RuntimeError("Nessuna corsa GFS recente disponibile su AWS S3.")
+
+
+def scarica_gfs_nomads(cartella_cache="cache_gfs"):
+    """Scarica GFS 0.50° reale dal filtro GRIB2 di NOAA NOMADS."""
     cache = Path(cartella_cache)
     cache.mkdir(parents=True, exist_ok=True)
 
     adesso = datetime.now(timezone.utc) - timedelta(hours=4)
     ora_ciclo = (adesso.hour // 6) * 6
     base = adesso.replace(hour=ora_ciclo, minute=0, second=0, microsecond=0)
-    candidati = [base - timedelta(hours=6 * k) for k in range(5)]
-
+    candidati = [base - timedelta(hours=6 * k) for k in range(6)]
     base_url = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
+
     for run_dt in candidati:
         ymd = run_dt.strftime("%Y%m%d")
         hh = run_dt.strftime("%H")
@@ -124,14 +224,14 @@ def scarica_gfs_reale(cartella_cache="cache_gfs"):
                     "lev_mean_sea_level": "on",
                     "lev_10_m_above_ground": "on",
                     "subregion": "",
-                    "leftlon": str(DOMINIO_LON[0]),
-                    "rightlon": str(DOMINIO_LON[1]),
-                    "toplat": str(DOMINIO_LAT[1]),
-                    "bottomlat": str(DOMINIO_LAT[0]),
+                    "leftlon": str(FETCH_LON[0]),
+                    "rightlon": str(FETCH_LON[1]),
+                    "toplat": str(FETCH_LAT[1]),
+                    "bottomlat": str(FETCH_LAT[0]),
                 }
                 url = f"{base_url}?{urlencode(parametri)}"
                 req = Request(url, headers={"User-Agent": "Mozilla/5.0 Mappameteo"})
-                file_grib = cache / f"gfs_{ymd}_{hh}_f{fhr}.grib2"
+                file_grib = cache / f"nomads_gfs_{ymd}_{hh}_f{fhr}.grib2"
                 with urlopen(req, timeout=45) as resp:
                     contenuto = resp.read()
                 if len(contenuto) < 50_000:
@@ -139,17 +239,17 @@ def scarica_gfs_reale(cartella_cache="cache_gfs"):
                 file_grib.write_bytes(contenuto)
                 lon_ref, lat_ref, campo = _estrai_griglia_da_grib(file_grib)
                 dati[ore] = campo
-            etichetta_run = f"GFS 0.5° run {run_dt.strftime('%d/%m/%Y %H UTC')}"
-            return lon_ref, lat_ref, dati, etichetta_run
+            print(f"[OK] Scaricato GFS 0.50° reale da NOMADS — corsa {ymd} {hh} UTC")
+            return lon_ref, lat_ref, dati, run_dt, "GFS 0.50° (NOAA NOMADS)"
         except Exception as exc:
-            print(f"NOMADS {ymd} {hh}Z non disponibile: {exc}")
+            print(f"[INFO] NOMADS corsa {ymd} {hh}Z non disponibile: {exc}", flush=True)
     raise RuntimeError("Nessuna corsa GFS recente disponibile su NOMADS.")
 
 
-def scarica_open_meteo_griglia(passo_lon=3.0, passo_lat=2.5):
-    """Sorgente reale JSON di riserva (Open-Meteo GFS, senza chiavi API né GRIB2)."""
-    lon_c = np.arange(DOMINIO_LON[0], DOMINIO_LON[1] + 0.01, passo_lon)
-    lat_c = np.arange(DOMINIO_LAT[0], DOMINIO_LAT[1] + 0.01, passo_lat)
+def scarica_open_meteo_griglia(passo_lon=3.5, passo_lat=2.8):
+    """Scarica GFS reale via API JSON Open-Meteo (non richiede GRIB2 né chiavi API)."""
+    lon_c = np.arange(FETCH_LON[0], FETCH_LON[1] + 0.01, passo_lon)
+    lat_c = np.arange(FETCH_LAT[0], FETCH_LAT[1] + 0.01, passo_lat)
     LON_C, LAT_C = np.meshgrid(lon_c, lat_c)
     punti_lat = LAT_C.ravel()
     punti_lon = LON_C.ravel()
@@ -165,8 +265,11 @@ def scarica_open_meteo_griglia(passo_lon=3.0, passo_lat=2.5):
     ])
 
     n_tot = len(punti_lat)
-    dati_c = {ore: {k: np.empty(n_tot, dtype=float) for k in ("mslp", "T_850", "RH_850", "u_850", "v_850", "u_10", "v_10")} for ore, _ in SCADENZE}
-    ora_run_str = None
+    dati_c = {
+        ore: {k: np.empty(n_tot, dtype=float) for k in ("mslp", "T_850", "RH_850", "u_850", "v_850", "u_10", "v_10")}
+        for ore, _ in SCADENZE
+    }
+    run_dt = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
     batch_size = 180
     for start in range(0, n_tot, batch_size):
@@ -188,8 +291,8 @@ def scarica_open_meteo_griglia(passo_lon=3.0, passo_lat=2.5):
         for offset, item in enumerate(lista):
             idx = start + offset
             hourly = item["hourly"]
-            if ora_run_str is None:
-                ora_run_str = hourly["time"][0].replace("T", " ") + " UTC"
+            if start == 0 and offset == 0:
+                run_dt = datetime.fromisoformat(hourly["time"][0]).replace(tzinfo=timezone.utc)
             for ore, _ in SCADENZE:
                 t_idx = min(ore, len(hourly["time"]) - 1)
                 w850 = float(hourly["wind_speed_850hPa"][t_idx] or 0.0)
@@ -205,8 +308,8 @@ def scarica_open_meteo_griglia(passo_lon=3.0, passo_lat=2.5):
                 dati_c[ore]["u_10"][idx] = -w10 * np.sin(d10)
                 dati_c[ore]["v_10"][idx] = -w10 * np.cos(d10)
 
-    lon_fine = np.arange(DOMINIO_LON[0], DOMINIO_LON[1] + 0.01, 0.5)
-    lat_fine = np.arange(DOMINIO_LAT[0], DOMINIO_LAT[1] + 0.01, 0.5)
+    lon_fine = np.arange(FETCH_LON[0], FETCH_LON[1] + 0.01, 0.5)
+    lat_fine = np.arange(FETCH_LAT[0], FETCH_LAT[1] + 0.01, 0.5)
     LON_F, LAT_F = np.meshgrid(lon_fine, lat_fine)
     punti_fine = np.column_stack([LAT_F.ravel(), LON_F.ravel()])
 
@@ -215,80 +318,33 @@ def scarica_open_meteo_griglia(passo_lon=3.0, passo_lat=2.5):
     for ore, _ in SCADENZE:
         dati[ore] = {}
         for k, arr in dati_c[ore].items():
-            interp = RegularGridInterpolator((lat_c, lon_c), arr.reshape(shape_c), method="cubic", bounds_error=False, fill_value=None)
+            interp = RegularGridInterpolator(
+                (lat_c, lon_c),
+                arr.reshape(shape_c),
+                method="cubic",
+                bounds_error=False,
+                fill_value=None,
+            )
             dati[ore][k] = interp(punti_fine).reshape(LON_F.shape)
 
-    etichetta = f"GFS reale (Open-Meteo) — base {ora_run_str}"
-    return lon_fine, lat_fine, dati, etichetta
+    print(f"[OK] Scaricato GFS reale da Open-Meteo — base {run_dt.strftime('%Y-%m-%d %H:%M UTC')}")
+    return lon_fine, lat_fine, dati, run_dt, "GFS reale (Open-Meteo)"
 
 
-def genera_campi_sintetici(dlon=0.5, dlat=0.5):
-    """Fallback sintetico continuo usato solo in assenza totale di connessione."""
-    lon = np.arange(DOMINIO_LON[0], DOMINIO_LON[1] + dlon / 2, dlon)
-    lat = np.arange(DOMINIO_LAT[0], DOMINIO_LAT[1] + dlat / 2, dlat)
-    LON, LAT = np.meshgrid(lon, lat)
-
-    dati = {}
-    for ore, _ in SCADENZE:
-        sh = 0.40 * ore
-        sfondo = (
-            1015.0
-            + 9.0 * np.sin(np.deg2rad((LAT - 46.0) * -2.2))
-            + 5.5 * np.cos(np.deg2rad((LON + 14.0 - sh) * 2.4)) * np.cos(np.deg2rad((LAT - 52.0) * 1.9))
-            + 3.5 * np.sin(np.deg2rad((LON - 28.0) * 3.1)) * np.sin(np.deg2rad((LAT - 40.0) * 2.5))
-        )
-
-        centri = [
-            (-52.0 + 0.25 * ore, 60.0, 14.0, 9.0, -34.0),
-            (-36.0 + 0.35 * ore, 63.0, 13.0, 8.0, -38.0),
-            (-5.0 + 0.30 * ore, 65.0, 14.0, 8.5, -24.0),
-            (37.0 + 0.20 * ore, 60.5, 16.0, 9.5, -16.0),
-            (-16.0 + 0.14 * ore, 39.0, 22.0, 11.0, +24.0),
-            (18.0 + 0.10 * ore, 51.0, 16.0, 9.5, +14.0),
-            (56.0, 56.0, 15.0, 10.5, +18.0),
-        ]
-        mslp = sfondo.copy()
-        for cx, cy, sx, sy, amp in centri:
-            mslp += amp * np.exp(-(((LON - cx) / sx) ** 2 + ((LAT - cy) / sy) ** 2))
-
-        lingua_calda_1 = 8.5 * np.exp(-((LON - (-22.0 + sh) + 0.55 * (LAT - 55.0)) / 5.5) ** 2) * np.exp(-((LAT - 53.0) / 12.0) ** 2)
-        lingua_calda_2 = 7.0 * np.exp(-((LON - (38.0 + 0.2 * ore) + 0.45 * (LAT - 56.0)) / 5.5) ** 2) * np.exp(-((LAT - 54.0) / 11.0) ** 2)
-        salto_freddo_1 = -6.5 * np.tanh((LON - (-27.0 + sh) + 0.48 * (LAT - 52.0)) / 4.2) * np.exp(-((LAT - 47.0) / 15.0) ** 2)
-        T_850 = 9.0 - 0.50 * (LAT - 35.0) + lingua_calda_1 + lingua_calda_2 + salto_freddo_1
-
-        RH_850 = np.clip(
-            58.0
-            + 34.0 * np.exp(-((LON - (-26.0 + sh) + 0.48 * (LAT - 52.0)) / 5.5) ** 2)
-            + 32.0 * np.exp(-((LON - (-21.0 + sh) + 0.55 * (LAT - 55.0)) / 5.5) ** 2)
-            + 28.0 * np.exp(-((LON - (38.0 + 0.2 * ore) + 0.45 * (LAT - 56.0)) / 5.5) ** 2),
-            20.0,
-            98.0,
-        )
-
-        dlon_m = np.deg2rad(np.gradient(lon)) * 6_371_000.0 * np.cos(np.deg2rad(LAT))
-        dlat_m = np.deg2rad(np.gradient(lat))[:, None] * 6_371_000.0
-        dp_dy, dp_dx = np.gradient(mslp * 100.0)
-        dp_dx = dp_dx / dlon_m
-        dp_dy = dp_dy / dlat_m
-
-        f_coriolis = 2.0 * 7.2921e-5 * np.sin(np.deg2rad(np.clip(LAT, 25.0, 85.0)))
-        u_geo = -dp_dy / (1.225 * f_coriolis)
-        v_geo = dp_dx / (1.225 * f_coriolis)
-
-        angolo = np.deg2rad(22.0)
-        u_10 = 0.62 * (u_geo * np.cos(angolo) - v_geo * np.sin(angolo))
-        v_10 = 0.62 * (u_geo * np.sin(angolo) + v_geo * np.cos(angolo))
-
-        dati[ore] = {
-            "T_850": T_850,
-            "RH_850": RH_850,
-            "u_850": 1.15 * u_geo,
-            "v_850": 1.15 * v_geo,
-            "mslp": mslp,
-            "u_10": u_10,
-            "v_10": v_10,
-        }
-    return lon, lat, dati, "Campi sintetici (fallback offline)"
+def scarica_dati_reali():
+    """Prova in ordine AWS S3 (0.25°), NOAA NOMADS (0.50°) e Open-Meteo; mai dati finti."""
+    errori = []
+    for nome, fn in [
+        ("AWS S3 GFS 0.25°", scarica_gfs_aws_s3),
+        ("NOAA NOMADS GFS 0.50°", scarica_gfs_nomads),
+        ("Open-Meteo GFS JSON", scarica_open_meteo_griglia),
+    ]:
+        try:
+            return fn()
+        except Exception as exc:
+            errori.append(f"{nome}: {exc}")
+            print(f"[WARN] Fallita sorgente {nome}: {exc}", flush=True)
+    raise RuntimeError("Impossibile scaricare dati reali da tutte le sorgenti -> " + " | ".join(errori))
 
 
 def calcola_theta_e_850(T_850, RH_850):
@@ -307,7 +363,6 @@ def calcola_theta_e_850(T_850, RH_850):
 
 
 def _leviga_polilinea(seg, n_out=None):
-    """Applica una B-spline morbida (stile analisi Met Office) alla linea frontale."""
     if len(seg) < 6:
         return seg
     dist = np.hypot(np.diff(seg[:, 0]), np.diff(seg[:, 1]))
@@ -316,7 +371,7 @@ def _leviga_polilinea(seg, n_out=None):
     if len(pts) < 6:
         return pts
     try:
-        tck, _ = splprep([pts[:, 0], pts[:, 1]], s=0.8, k=3)
+        tck, _ = splprep([pts[:, 0], pts[:, 1]], s=0.9, k=3)
         if n_out is None:
             n_out = max(24, min(140, len(pts) * 2))
         u_new = np.linspace(0.0, 1.0, n_out)
@@ -326,21 +381,19 @@ def _leviga_polilinea(seg, n_out=None):
         return pts
 
 
-def _orienta_segmento_metpy(seg, nx_m, ny_m, tipo):
+def _orienta_verso_il_vento(seg, u_medio, v_medio):
     """
-    Orienta il segmento in modo che triangoli e semicerchi di MetPy puntino nella
-    direzione fisica di avanzamento (verso il caldo per il fronte freddo, verso il
-    freddo per il fronte caldo e l'occlusione).
+    MetPy disegna triangoli e semicerchi sul lato destro rispetto alla percorrenza
+    da seg[0] a seg[-1] (normale destra = (ty, -tx)). Se il prodotto scalare con il
+    vento medio a 850 hPa è negativo, il segmento viene invertito così i simboli
+    puntano sempre nel verso del vento e dell'avanzamento della massa d'aria.
     """
     if len(seg) < 2:
         return seg
     tx = float(seg[-1, 0] - seg[0, 0])
     ty = float(seg[-1, 1] - seg[0, 1])
     rx, ry = ty, -tx
-    dot_caldo = rx * nx_m + ry * ny_m
-    if tipo == "freddo" and dot_caldo < 0:
-        return seg[::-1].copy()
-    if tipo in ("caldo", "occluso") and dot_caldo > 0:
+    if (rx * u_medio + ry * v_medio) < 0.0:
         return seg[::-1].copy()
     return seg
 
@@ -355,15 +408,8 @@ def _filtro_maggioranza(etichette, finestra=7):
     return out
 
 
-def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigma=3.4, soglia_v=1.2):
-    """
-    Algoritmo frontale avanzato ispirato all'analisi sinottica Met Office:
-      1. theta_e a 850 hPa filtrato (sigma=3.4) per curve continue senza rumore orografico.
-      2. Thermal Front Parameter (TFP) di Hewson (1998) combinato con vorticità a 850 hPa.
-      3. Classificazione in occluso (cresta calda TROWAL presso minimi depressionari),
-         freddo (avvezione fredda), caldo (avvezione calda) e stazionario.
-      4. Levigatura B-spline e orientamento automatico dei simboli MetPy.
-    """
+def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigma=3.3, soglia_v=1.1):
+    """Rileva fronti freddi, caldi, occlusi e stazionari su dati reali GFS."""
     LON, LAT = np.meshgrid(lon, lat)
     theta_e = calcola_theta_e_850(T_850, RH_850)
     tau = gaussian_filter(theta_e, sigma=sigma)
@@ -382,9 +428,8 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
     dmag_dy, dmag_dx = np.gradient(mag_grad)
     dmag_dx = dmag_dx / dlon_m
     dmag_dy = dmag_dy / dlat_m
-
     tfp = -(dmag_dx * nx + dmag_dy * ny)
-    tfp_s = gaussian_filter(tfp, sigma=1.4)
+    tfp_s = gaussian_filter(tfp, sigma=1.3)
 
     d2x = np.gradient(dtau_dx, axis=1) / dlon_m
     d2y = np.gradient(dtau_dy, axis=0) / dlat_m
@@ -397,14 +442,14 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
     minimi_xy = []
     if mslp is not None:
         mslp_s = gaussian_filter(mslp, sigma=1.2)
-        min_mask = (mslp_s == minimum_filter(mslp_s, size=21)) & (mslp_s < 1008.0)
+        min_mask = (mslp_s == minimum_filter(mslp_s, size=21)) & (mslp_s < 1010.0)
         for iy, ix in zip(*np.where(min_mask)):
             minimi_xy.append((float(lon[ix]), float(lat[iy])))
 
-    soglia_grad = max(1.0e-5, float(np.nanpercentile(mag_grad, 72)))
+    soglia_grad = max(9.5e-6, float(np.nanpercentile(mag_grad, 70)))
     maschera = (mag_grad > soglia_grad) & (vort_850 > -1.5e-5)
     loc_filtrato = np.where(maschera, tfp_s, np.nan)
-    livello_tfp = float(np.nanpercentile(np.abs(tfp_s[maschera]), 48)) if np.any(maschera) else 1e-11
+    livello_tfp = float(np.nanpercentile(np.abs(tfp_s[maschera]), 45)) if np.any(maschera) else 1e-11
 
     fig_tmp, ax_tmp = plt.subplots()
     cs = ax_tmp.contour(lon, lat, loc_filtrato, levels=[livello_tfp])
@@ -416,7 +461,7 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
         if len(seg) < 10:
             continue
         lunghezza_deg = float(np.sum(np.hypot(np.diff(seg[:, 0]), np.diff(seg[:, 1]))))
-        if lunghezza_deg < 4.5:
+        if lunghezza_deg < 4.2:
             continue
 
         etichette_raw = []
@@ -424,9 +469,9 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
             ix = int(np.clip(np.searchsorted(lon, px), 0, len(lon) - 1))
             iy = int(np.clip(np.searchsorted(lat, py), 0, len(lat) - 1))
             p_val = float(mslp[iy, ix]) if mslp is not None else 1013.0
-            vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 13.0 ** 2 for mx, my in minimi_xy)
+            vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 15.0 ** 2 for mx, my in minimi_xy)
 
-            if vicino_min and p_val < 1005.0 and lap_tau[iy, ix] < -1.0e-11:
+            if vicino_min and p_val < 1008.0 and lap_tau[iy, ix] < -6.0e-12:
                 etichette_raw.append("occluso")
             else:
                 vn = float(u_850[iy, ix] * nx[iy, ix] + v_850[iy, ix] * ny[iy, ix])
@@ -450,29 +495,32 @@ def rileva_linee_frontali(lon, lat, T_850, RH_850, u_850, v_850, mslp=None, sigm
                 if l_tratto < 3.5:
                     continue
                 tratto_smooth = _leviga_polilinea(tratto)
-                ix_m = int(np.clip(np.searchsorted(lon, np.mean(tratto_smooth[:, 0])), 0, len(lon) - 1))
-                iy_m = int(np.clip(np.searchsorted(lat, np.mean(tratto_smooth[:, 1])), 0, len(lat) - 1))
+                ix_arr = np.clip(np.searchsorted(lon, tratto_smooth[:, 0]), 0, len(lon) - 1)
+                iy_arr = np.clip(np.searchsorted(lat, tratto_smooth[:, 1]), 0, len(lat) - 1)
+                u_med = float(np.nanmean(u_850[iy_arr, ix_arr]))
+                v_med = float(np.nanmean(v_850[iy_arr, ix_arr]))
                 tipo_tratto = etichette[max(0, i - 1)]
-                tratto_orientato = _orienta_segmento_metpy(tratto_smooth, float(nx[iy_m, ix_m]), float(ny[iy_m, ix_m]), tipo_tratto)
+                tratto_orientato = _orienta_verso_il_vento(tratto_smooth, u_med, v_med)
                 fronti.append((tipo_tratto, tratto_orientato))
     return fronti
 
 
 def _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj):
-    """Disegna i minimi (B) e massimi (A) su tutto il dominio dal Labrador agli Urali."""
     finestra = 21
     min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1012.0)
     max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1018.0)
 
     for iy, ix in zip(*np.where(min_mask)):
-        if 2 <= iy < len(lat) - 2 and 2 <= ix < len(lon) - 2:
+        x, y = float(lon[ix]), float(lat[iy])
+        if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
             val = int(round(mslp_smooth[iy, ix]))
-            ax.text(lon[ix], lat[iy], f"B\n{val}", color="#b91c1c", fontsize=9.0, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.78, "edgecolor": "none"}, **kw_proj)
+            ax.text(x, y, f"B\n{val}", color="#b91c1c", fontsize=9.0, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.80, "edgecolor": "none"}, **kw_proj)
 
     for iy, ix in zip(*np.where(max_mask)):
-        if 2 <= iy < len(lat) - 2 and 2 <= ix < len(lon) - 2:
+        x, y = float(lon[ix]), float(lat[iy])
+        if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
             val = int(round(mslp_smooth[iy, ix]))
-            ax.text(lon[ix], lat[iy], f"A\n{val}", color="#1d4ed8", fontsize=9.0, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.78, "edgecolor": "none"}, **kw_proj)
+            ax.text(x, y, f"A\n{val}", color="#1d4ed8", fontsize=9.0, fontweight="bold", ha="center", va="center", zorder=7, bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.80, "edgecolor": "none"}, **kw_proj)
 
 
 def _elementi_legenda():
@@ -494,46 +542,42 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
 
     if HAS_CARTOPY:
         ax.set_extent([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]], crs=trasformazione)
-        ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f3efe6", edgecolor="none", zorder=0)
-        ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#dcebf7", edgecolor="none", zorder=0)
+        ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#efeadd", edgecolor="none", zorder=0)
+        ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#d4e8f7", edgecolor="none", zorder=0)
         ax.add_feature(cfeature.COASTLINE.with_scale("50m"), linewidth=0.65, edgecolor="#444444", zorder=2)
         ax.add_feature(cfeature.BORDERS.with_scale("50m"), linewidth=0.35, edgecolor="#777777", zorder=2)
-        gl = ax.gridlines(draw_labels=True, linewidth=0.35, color="#8f9aa5", alpha=0.48, linestyle=":")
+        gl = ax.gridlines(draw_labels=True, linewidth=0.35, color="#8f9aa5", alpha=0.45, linestyle=":")
         gl.top_labels = False
         gl.right_labels = False
     else:
         ax.set_xlim(DOMINIO_LON)
         ax.set_ylim(DOMINIO_LAT)
-        ax.grid(True, linewidth=0.35, color="#8f9aa5", alpha=0.48, linestyle=":")
+        ax.grid(True, linewidth=0.35, color="#8f9aa5", alpha=0.45, linestyle=":")
         ax.set_xlabel("Longitudine (°)")
         ax.set_ylabel("Latitudine (°)")
 
-    # Isoterme a 850 hPa tratteggiate su tutta la mappa
     t_smooth = gaussian_filter(campo["T_850"], sigma=1.0)
-    livelli_t = np.arange(-36, 32, 4)
+    livelli_t = np.arange(-40, 32, 4)
     colori_t = ["#b2182b" if lv > 0 else ("#111111" if lv == 0 else "#2166ac") for lv in livelli_t]
     spessori_t = [1.35 if lv == 0 else 0.72 for lv in livelli_t]
-    cs_t = ax.contour(lon, lat, t_smooth, levels=livelli_t, colors=colori_t, linewidths=spessori_t, linestyles="--", alpha=0.80, zorder=3, **kw_proj)
+    cs_t = ax.contour(lon, lat, t_smooth, levels=livelli_t, colors=colori_t, linewidths=spessori_t, linestyles="--", alpha=0.78, zorder=3, **kw_proj)
     ax.clabel(cs_t, fmt="%d°C", fontsize=6.2, inline=True, inline_spacing=3)
 
-    # Isobare MSLP continue e uniformi ogni 4 hPa su tutta la mappa (come le isoterme, zero buchi)
     mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.4)
     p_min = int(np.floor(np.nanmin(mslp_smooth) / 4.0) * 4) - 4
     p_max = int(np.ceil(np.nanmax(mslp_smooth) / 4.0) * 4) + 4
     livelli_p = np.arange(p_min, p_max + 1, 4)
-    cs_p = ax.contour(lon, lat, mslp_smooth, levels=livelli_p, colors="#222222", linewidths=0.90, linestyles="-", zorder=4, **kw_proj)
+    cs_p = ax.contour(lon, lat, mslp_smooth, levels=livelli_p, colors="#222222", linewidths=0.92, linestyles="-", zorder=4, **kw_proj)
     ax.clabel(cs_p, levels=livelli_p, fmt="%d", fontsize=6.6, inline=True, inline_spacing=3)
     _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj)
 
-    # Barbe meteorologiche del vento al suolo (10 m) in nodi
-    passo_lon = max(1, len(lon) // 22)
-    passo_lat = max(1, len(lat) // 14)
+    passo_lon = max(1, len(lon) // 26)
+    passo_lat = max(1, len(lat) // 16)
     LON, LAT = np.meshgrid(lon, lat)
     u_kt = campo["u_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS
     v_kt = campo["v_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS
     ax.barbs(LON[::passo_lat, ::passo_lon], LAT[::passo_lat, ::passo_lon], u_kt, v_kt, length=4.6, linewidth=0.55, barbcolor="#2c3e50", flagcolor="#2c3e50", sizes={"emptybarb": 0.11, "spacing": 0.16, "height": 0.40}, zorder=5, **kw_proj)
 
-    # Fronti sinottici continui e orientati in stile Met Office
     fronti = rileva_linee_frontali(lon, lat, campo["T_850"], campo["RH_850"], campo["u_850"], campo["v_850"], mslp=mslp_smooth)
     for tipo, seg in fronti:
         if tipo == "freddo":
@@ -552,43 +596,44 @@ def disegna_pannello(ax, lon, lat, campo, titolo, mostra_legenda=True):
     if mostra_legenda:
         ax.legend(handles=_elementi_legenda(), loc="lower left", fontsize=7.0, framealpha=0.92, ncol=2)
 
-    ax.set_title(titolo, fontsize=10.5, fontweight="bold", pad=12)
+    ax.set_title(titolo, fontsize=10.2, fontweight="bold", pad=12)
 
 
 def genera_tre_mappe(cartella_output="mappe_fronti"):
     out = Path(cartella_output)
     out.mkdir(parents=True, exist_ok=True)
 
-    try:
-        lon, lat, dati, etichetta_run = scarica_gfs_reale()
-    except Exception as exc_nomads:
-        print(f"NOMADS non disponibile ({exc_nomads}), passo a Open-Meteo GFS reale...")
-        try:
-            lon, lat, dati, etichetta_run = scarica_open_meteo_griglia()
-        except Exception as exc_om:
-            print(f"Open-Meteo non disponibile ({exc_om}), uso fallback sintetico.")
-            lon, lat, dati, etichetta_run = genera_campi_sintetici()
+    lon, lat, dati, run_dt, sorgente = scarica_dati_reali()
 
-    proiezione = ccrs.LambertConformal(central_longitude=-3.5, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
+    proiezione = ccrs.LambertConformal(central_longitude=-2.0, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
+    run_str = run_dt.strftime("%d/%m/%Y %H:%M UTC")
 
     for ore, etichetta in SCADENZE:
-        fig, ax = plt.subplots(figsize=(12.2, 7.2), dpi=160, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
-        disegna_pannello(ax, lon, lat, dati[ore], f"{etichetta_run} — {etichetta}", mostra_legenda=True)
+        val_str = (run_dt + timedelta(hours=ore)).strftime("%d/%m/%Y %H:%M UTC")
+        titolo = f"{sorgente} | Emissione: {run_str} | Valida: {val_str} ({etichetta})"
+        fig, ax = plt.subplots(figsize=(12.4, 7.3), dpi=160, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+        disegna_pannello(ax, lon, lat, dati[ore], titolo, mostra_legenda=True)
         fig.tight_layout()
         fig.savefig(out / f"fronti_t{ore:02d}h.png", dpi=160)
         plt.close(fig)
 
-    fig, assi = plt.subplots(1, 3, figsize=(22.5, 6.6), dpi=150, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
+    fig, assi = plt.subplots(1, 3, figsize=(22.8, 6.8), dpi=150, subplot_kw={"projection": proiezione} if HAS_CARTOPY else {})
     for ax, (ore, etichetta) in zip(assi, SCADENZE):
-        disegna_pannello(ax, lon, lat, dati[ore], etichetta, mostra_legenda=False)
+        val_str = (run_dt + timedelta(hours=ore)).strftime("%d/%m %H UTC")
+        disegna_pannello(ax, lon, lat, dati[ore], f"{etichetta} — Valida {val_str}", mostra_legenda=False)
     fig.legend(handles=_elementi_legenda(), loc="lower center", ncol=4, fontsize=8.0, framealpha=0.92)
-    fig.suptitle(f"Fronti meteorologici, MSLP (hPa), barbe vento 10 m (kt) e isoterme a 850 hPa — {etichetta_run}", fontsize=13, fontweight="bold", y=0.98)
+    fig.suptitle(f"Fronti, MSLP (hPa), barbe vento 10 m (kt) e isoterme 850 hPa — {sorgente} (Emissione {run_str})", fontsize=12.5, fontweight="bold", y=0.98)
     fig.tight_layout(rect=[0, 0.06, 1, 0.94])
     fig.savefig(out / "fronti_analisi_24h_48h.png", dpi=150)
     plt.close(fig)
 
 
 if __name__ == "__main__":
-    genera_tre_mappe()
+    try:
+        genera_tre_mappe()
+    except Exception as exc:
+        print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
+        sys.exit(1)
+
 
 
