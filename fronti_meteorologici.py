@@ -1,5 +1,5 @@
 """
-Carta sinottica automatica multi-livello v6 su dati REALI GFS (AWS S3 0.25°, NOAA NOMADS 0.50°, Open-Meteo):
+Carta sinottica automatica multi-livello v7 su dati REALI GFS (AWS S3 0.25°, NOAA NOMADS 0.50°, Open-Meteo):
   - Nessun dato sintetico: se tutte le sorgenti reali falliscono termina con exit code != 0.
   - Dominio visibile: Mare del Labrador, Groenlandia, Nord Atlantico, Europa fino agli Urali
     (-72°W .. 68°E, 30°N .. 78°N), con griglia scaricata molto più ampia (-105°W .. 105°E,
@@ -8,13 +8,22 @@ Carta sinottica automatica multi-livello v6 su dati REALI GFS (AWS S3 0.25°, NO
       * 925, 850, 700 hPa: T, RH, U, V
       * Spessore 1000-500 hPa (HGT 500 mb - HGT 1000 mb)
       * Acqua precipitabile (PWAT) e umidità relativa media troposferica
-  - Motore frontale v6 (Hewson 1998 con segno esatto verificato numericamente):
-      * Nel sistema di riferimento dove (nx, ny) = +grad(tau) / |grad(tau)| punta dal FREDDO
-        verso il CALDO, il TFP classico di Hewson (1998) è:
-            tfp = -grad(|grad(tau)|) . n
-        e lungo il bordo caldo della zona baroclina il TFP ha un MASSIMO LOCALE, cioè:
-            loc = grad(tfp) . n = 0   con   d(loc)/dn < 0
-      * Log diagnostico esplicito dei conteggi a ogni filtro nei log di GitHub Actions.
+  - Correzioni v7 dal confronto visivo diretto con la carta Met Office:
+      1. Orientamento simboli MetPy invertito per freddo e caldo:
+           - MetPy disegna triangoli e semicerchi sul lato SINISTRO rispetto al verso
+             da seg[0] a seg[-1] (normale sinistra lx = -ty, ly = +tx).
+           - Fronte freddo: triangoli verso l'aria più CALDA (+grad(tau) = (nx, ny)).
+           - Fronte caldo: semicerchi verso l'aria più FREDDA (-grad(tau) = (-nx, -ny)).
+      2. Classificazione freddo/caldo basata sul segno fisico di avvezione termica nei bassi
+         strati (925-850 hPa): poiché (nx, ny) punta dal FREDDO al CALDO, quando il vento
+         soffia dal freddo verso il caldo (vn = u*nx + v*ny > 0) l'aria fredda avanza -> FRONTE
+         FREDDO; quando soffia dal caldo verso il freddo (vn < 0) l'aria calda avanza -> FRONTE
+         CALDO.
+      3. Pulizia dei falsi fronti nei nuclei anticiclonici (A 1035 / A 1043) tramite filtro
+         combinato di pressione (MSLP < 1030 hPa) e curvatura anticiclonica (lap_p > -1.2e-9 hPa/m^2),
+         senza tagliare i fronti atlantici ed europei.
+      4. Occlusioni estese lungo le spirali cicloniche attorno ai minimi (p < 1012 hPa, raggio
+         1350 km) così i rami tra Groenlandia, Islanda e Scandinavia restano collegati.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -465,25 +474,33 @@ def _leviga_polilinea_xy(seg_xy, smooth_km=60.0, passo_km=28.0):
 
 
 def _orienta_simboli_piano_metrico(seg_xy, nx_arr, ny_arr, u_arr, v_arr, tipo):
+    """
+    MetPy (ColdFront, WarmFront, OccludedFront, StationaryFront) disegna triangoli e
+    semicerchi sul lato SINISTRO rispetto al verso di percorrenza da seg[0] a seg[-1],
+    la cui normale sinistra è (lx, ly) = (-ty, +tx):
+      - freddo: triangoli verso l'aria più CALDA (+grad(tau) = (nx, ny)).
+      - caldo: semicerchi verso l'aria più FREDDA (-grad(tau) = (-nx, -ny)).
+      - occluso / stazionario: lungo il vento medio nei bassi strati.
+    """
     if len(seg_xy) < 3:
         return seg_xy
     tx = np.gradient(seg_xy[:, 0])
     ty = np.gradient(seg_xy[:, 1])
     norm = np.hypot(tx, ty) + 1e-9
-    rx = ty / norm
-    ry = -tx / norm
+    lx = -ty / norm
+    ly = tx / norm
     if tipo == "freddo":
-        score = float(np.nanmedian(rx * nx_arr + ry * ny_arr))
+        score = float(np.nanmedian(lx * nx_arr + ly * ny_arr))
     elif tipo == "caldo":
-        score = float(np.nanmedian(rx * (-nx_arr) + ry * (-ny_arr)))
+        score = float(np.nanmedian(lx * (-nx_arr) + ly * (-ny_arr)))
     else:
-        score = float(np.nanmedian(rx * u_arr + ry * v_arr))
+        score = float(np.nanmedian(lx * u_arr + ly * v_arr))
     if score < 0.0:
         return seg_xy[::-1].copy()
     return seg_xy
 
 
-def _unisci_segmenti_xy(fronti, soglia_m=480_000.0):
+def _unisci_segmenti_xy(fronti, soglia_m=520_000.0):
     uniti = list(fronti)
     cambiato = True
     while cambiato:
@@ -512,6 +529,11 @@ def _unisci_segmenti_xy(fronti, soglia_m=480_000.0):
 
 
 def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.40, soglia_out=0.60):
+    """
+    (nx, ny) punta dal FREDDO al CALDO:
+      - vn > 0: il vento spinge l'aria fredda verso il settore caldo -> fronte FREDDO.
+      - vn < 0: il vento spinge l'aria calda verso il settore freddo -> fronte CALDO.
+    """
     stato = "stazionario"
     out = []
     for vn, is_occ in zip(vn_seq, occ_seq):
@@ -642,7 +664,7 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         sigma=2.0,
     )
 
-    min_mask = (mslp_p == minimum_filter(mslp_p, size=27)) & (mslp_p < 1010.0)
+    min_mask = (mslp_p == minimum_filter(mslp_p, size=27)) & (mslp_p < 1012.0)
     minimi_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in zip(*np.where(min_mask))]
 
     in_dominio = (
@@ -681,11 +703,13 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         dom_s = _campiona(in_dominio.astype(float), seg_xy) > 0.5
         gro_s = _campiona(groenlandia_interna.astype(float), seg_xy) > 0.5
         p_s = _campiona(mslp_p, seg_xy)
+        lapp_seg = _campiona(lap_p, seg_xy)
 
         attivo = (
             dom_s
             & (~gro_s)
-            & (p_s < 1035.0)
+            & (p_s < 1030.0)
+            & (lapp_seg > -1.2e-9)
             & (tfp_s > 0.0)
             & (curv_s < 0.0)
             & (sc_s > 0.72)
@@ -709,9 +733,9 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
             vn_seq = u_s * nx_s + v_s * ny_s
             occ_seq = []
             for k, (px, py) in enumerate(sub_xy):
-                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_200_000.0 ** 2 for mx, my in minimi_xy)
+                vicino_min = any(((px - mx) ** 2 + (py - my) ** 2) <= 1_350_000.0 ** 2 for mx, my in minimi_xy)
                 occ_seq.append(
-                    bool(vicino_min and p_sub[k] < 1009.0 and lap_s[k] < -2.5e-12 and lapp_s[k] > 0.0)
+                    bool(vicino_min and p_sub[k] < 1012.0 and lap_s[k] < -2.0e-12 and lapp_s[k] > 0.0)
                 )
 
             etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.40, soglia_out=0.60)
@@ -728,7 +752,7 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
                         continue
                     fronti_grezzi.append((tipo_tratto, tratto))
 
-    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=480_000.0)
+    fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=520_000.0)
     fronti = []
     for tipo_tratto, tratto_xy in fronti_uniti:
         tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=60.0, passo_km=28.0)
@@ -740,7 +764,7 @@ def rileva_linee_frontali(lon, lat, campo, mslp_smooth=None, proiezione=None, pa
         fronti.append((tipo_tratto, tratto_orientato))
 
     print(
-        f"[INFO] Diagnostica fronti: contour={len(segmenti_raw)}, "
+        f"[INFO] Diagnostica fronti v7: contour={len(segmenti_raw)}, "
         f"attivi={n_sotto}, grezzi={len(fronti_grezzi)}, finali={len(fronti)}",
         flush=True,
     )
@@ -960,6 +984,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
         sys.exit(1)
+
 
 
 
