@@ -128,53 +128,62 @@ def _estrai_griglia_da_grib(percorso_grib):
         campo['prate'] = np.clip(-campo['omega_700'] * 1.4, 0.0, 12.0)
     return (lon, lat, campo)
 
-def scarica_gfs_aws_s3(cartella_cache='cache_gfs_v9'):
+def scarica_gfs_aws_s3(cartella_cache="cache_gfs_v9"):
     """Scarica GFS 0.25° nativo su 9 scadenze (00..48h ogni 6h) con 34 campi per scadenza."""
     cache = Path(cartella_cache)
     cache.mkdir(parents=True, exist_ok=True)
+
     adesso = datetime.now(timezone.utc) - timedelta(hours=3, minutes=30)
-    ora_ciclo = adesso.hour // 6 * 6
+    ora_ciclo = (adesso.hour // 6) * 6
     base = adesso.replace(hour=ora_ciclo, minute=0, second=0, microsecond=0)
     candidati = [base - timedelta(hours=6 * k) for k in range(6)]
     min_richiesti = len(TARGET_GRIB_BASE) - 1
+
     for run_dt in candidati:
-        ymd = run_dt.strftime('%Y%m%d')
-        hh = run_dt.strftime('%H')
+        ymd = run_dt.strftime("%Y%m%d")
+        hh = run_dt.strftime("%H")
         try:
             dati = {}
             lon_ref = None
             lat_ref = None
             for ore in ORE_SEQUENZA:
-                fhr = f'{ore:03d}'
-                file_grib = cache / f'aws_gfs_v9_{ymd}_{hh}_f{fhr}.grib2'
-                if not file_grib.exists() or file_grib.stat().st_size < 400000:
+                fhr = f"{ore:03d}"
+                file_grib = cache / f"aws_gfs_v9_{ymd}_{hh}_f{fhr}.grib2"
+                if not file_grib.exists() or file_grib.stat().st_size < 400_000:
                     base_obj = (
-    f"https://amazonaws.com"
-    f"gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fhr}"
-)
-                    req_idx = Request(f'{base_obj}.idx', headers={'User-Agent': 'Mozilla/5.0 Mappameteo'})
+                        f"https://amazonaws.com"
+                        f"gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fhr}"
+                    )
+                    req_idx = Request(f"{base_obj}.idx", headers={"User-Agent": "Mozilla/5.0 Mappameteo"})
                     with urlopen(req_idx, timeout=30) as resp:
-                        testo_idx = resp.read().decode('utf-8', errors='ignore')
+                        testo_idx = resp.read().decode("utf-8", errors="ignore")
                     ranges, n_base = _parsa_indice_grib(testo_idx)
                     if n_base < min_richiesti:
-                        raise RuntimeError(f'Indice incompleto ({n_base}/{len(TARGET_GRIB_BASE)} campi base)')
+                        raise RuntimeError(f"Indice incompleto ({n_base}/{len(TARGET_GRIB_BASE)} campi base)")
+
                     buffer = bytearray()
                     for start, end in ranges:
-                        hdr_range = f'bytes={start}-{end}' if end != '' else f'bytes={start}-'
-                        req_part = Request(base_obj, headers={'User-Agent': 'Mozilla/5.0 Mappameteo', 'Range': hdr_range})
+                        hdr_range = f"bytes={start}-{end}" if end != "" else f"bytes={start}-"
+                        req_part = Request(
+                            base_obj,
+                            headers={"User-Agent": "Mozilla/5.0 Mappameteo", "Range": hdr_range},
+                        )
                         with urlopen(req_part, timeout=40) as resp:
                             buffer.extend(resp.read())
+
                     file_grib.write_bytes(bytes(buffer))
-                    print(f'[DL GFS] f{fhr} ({len(buffer) / 1000000.0:.1f} MB)', flush=True)
+                    print(f"[DL GFS] f{fhr} ({len(buffer) / 1e6:.1f} MB)", flush=True)
+
                 lon_full, lat_full, campo = _estrai_griglia_da_grib(file_grib)
                 dati[ore] = campo
                 lon_ref = lon_full
                 lat_ref = lat_full
-            print(f'[OK] Scaricato GFS 0.25° nativo (00..48h ogni 6h) — corsa {ymd} {hh} UTC')
-            return (lon_ref, lat_ref, dati, run_dt, 'GFS 0.25°')
+            print(f"[OK] Scaricato GFS 0.25° nativo (00..48h ogni 6h) — corsa {ymd} {hh} UTC")
+            return lon_ref, lat_ref, dati, run_dt, "GFS 0.25°"
         except Exception as exc:
-            print(f'[INFO] AWS S3 corsa {ymd} {hh}Z non disponibile: {exc}', flush=True)
-    raise RuntimeError('Nessuna corsa GFS recente disponibile su AWS S3.')
+            print(f"[INFO] AWS S3 corsa {ymd} {hh}Z non disponibile: {exc}", flush=True)
+    raise RuntimeError("Nessuna corsa GFS recente disponibile su AWS S3.")
+
 
 def scarica_gfs_nomads(cartella_cache='cache_gfs_v9'):
     """Riserva reale GFS 0.50° su 9 scadenze (00..48h ogni 6h) da NOAA NOMADS."""
