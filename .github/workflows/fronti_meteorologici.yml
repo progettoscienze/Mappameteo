@@ -128,10 +128,11 @@ jobs:
                   ast.parse(src)
                   break
               except SyntaxError as e:
-                  if e.msg == "unmatched ')'" and e.lineno:
+              if e.msg in ("unmatched ')'", "unmatched ']'", "unmatched '}'") and e.lineno:
                       idx = e.lineno - 1
-                      print(f"Rimossa ')' spaiata a riga {e.lineno}: {out[idx].strip()}")
-                      out[idx] = out[idx].replace(")", "", 1)
+                      ch = e.msg[-2]
+                      out[idx] = out[idx].replace(ch, "", 1)
+
                   else:
                       print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
                       break
