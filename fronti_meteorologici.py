@@ -192,22 +192,50 @@ def scarica_gfs_nomads(cartella_cache='cache_gfs_v9'):
             for ore in ORE_SEQUENZA:
                 fhr = f'{ore:03d}'
                 file_grib = cache / f'nomads_gfs_v9_{ymd}_{hh}_f{fhr}.grib2'
-                if not file_grib.exists() or file_grib.stat().st_size < 150000:
-                    parametri = {'dir': f'/gfs.{ymd}/{hh}/atmos', 'file': f'gfs.t{hh}z.pgrb2.0p50.f{fhr}', 'var_TMP': 'on', 'var_RH': 'on', 'var_UGRD': 'on', 'var_VGRD': 'on', 'var_PRMSL': 'on', 'var_HGT': 'on', 'var_VVEL': 'on', 'var_PWAT': 'on', 'var_PRATE': 'on', 'lev_1000_mb': 'on', 'lev_925_mb': 'on', 'lev_850_mb': 'on', 'lev_700_mb': 'on', 'lev_500_mb': 'on', 'lev_300_mb': 'on', 'lev_mean_sea_level': 'on', 'lev_10_m_above_ground': 'on', 'lev_entire_atmosphere': 'on', 'lev_surface': 'on', 'subregion': '', 'leftlon': str(FETCH_LON[0]), 'rightlon': str(FETCH_LON[1]), 'toplat': str(FETCH_LAT[1]), 'bottomlat': str(FETCH_LAT[0])}
-                    url = f'{base_url}?{urlencode(parametri)}'
-                    req = Request(url, headers={'User-Agent': 'Mozilla/5.0 Mappameteo'})
+                                if not file_grib.exists() or file_grib.stat().st_size < 150000:
+                    parametri = {
+                        "dir": f"/gfs.{ymd}/{hh}/atmos",
+                        "file": f"gfs.t{hh}z.pgrb2.0p50.f{fhr}",
+                        "var_TMP": "on",
+                        "var_RH": "on",
+                        "var_UGRD": "on",
+                        "var_VGRD": "on",
+                        "var_PRMSL": "on",
+                        "var_HGT": "on",
+                        "var_VVEL": "on",
+                        "var_PWAT": "on",
+                        "var_PRATE": "on",
+                        "lev_1000_mb": "on",
+                        "lev_925_mb": "on",
+                        "lev_850_mb": "on",
+                        "lev_700_mb": "on",
+                        "lev_500_mb": "on",
+                        "lev_300_mb": "on",
+                        "lev_mean_sea_level": "on",
+                        "lev_10_m_above_ground": "on",
+                        "lev_entire_atmosphere": "on",
+                        "lev_surface": "on",
+                        "subregion": "",
+                        "leftlon": str(FETCH_LON[0]),
+                        "rightlon": str(FETCH_LON[1]),
+                        "toplat": str(FETCH_LAT[1]),
+                        "bottomlat": str(FETCH_LAT[0]),
+                    }
+                    url = f"{base_url}?{urlencode(parametri)}"
+                    req = Request(url, headers={"User-Agent": "Mozilla/5.0 Mappameteo"})
                     with urlopen(req, timeout=60) as resp:
                         contenuto = resp.read()
-                        if len(contenuto) < 150000:
-                            raise RuntimeError('Risposta GRIB2 incompleta')
-                            file_grib.write_bytes(contenuto)
-                            lon_ref, lat_ref, campo = _estrai_griglia_da_grib(file_grib)
-                            dati[ore] = campo
-                            print(f'[OK] Scaricato GFS 0.50° da NOMADS (00..48h ogni 6h) — corsa {ymd} {hh} UTC')
-                            return (lon_ref, lat_ref, dati, run_dt, 'GFS 0.50°')
+                    if len(contenuto) < 150000:
+                        raise RuntimeError("Risposta GRIB2 incompleta")
+                    file_grib.write_bytes(contenuto)
+                lon_ref, lat_ref, campo = _estrai_griglia_da_grib(file_grib)
+                dati[ore] = campo
+            print(f"[OK] Scaricato GFS 0.50° da NOMADS (00..48h ogni 6h) — corsa {ymd} {hh} UTC")
+            return (lon_ref, lat_ref, dati, run_dt, "GFS 0.50°")
         except Exception as exc:
-            print(f'[INFO] NOMADS corsa {ymd} {hh}Z non disponibile: {exc}', flush=True)
-            raise RuntimeError('Nessuna corsa GFS recente disponibile su NOMADS.')
+            print(f"[INFO] NOMADS corsa {ymd} {hh}Z non disponibile: {exc}", flush=True)
+    raise RuntimeError("Nessuna corsa GFS recente disponibile su NOMADS.")
+
 
 def _scarica_open_meteo_modello(endpoint, etichetta, passo_lon=3.0, passo_lat=2.4, run_riferimento=None):
     """Scarica campi multi-livello reali da Open-Meteo (GFS o DWD ICON) su tutte le 9 scadenze."""
