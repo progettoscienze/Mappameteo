@@ -59,7 +59,7 @@ jobs:
           prev_ind = 0
           prev_colon = False
           paren_depth = 0
-              if "ds_liv[lev] = _normalizza_ds(" not in testo:
+          if "ds_liv[lev] = _normalizza_ds(" not in testo:
               testo = testo.replace(
                   "cfgrib.open_dataset(",
                   "ds_liv[lev] = _normalizza_ds(\n        cfgrib.open_dataset(",
