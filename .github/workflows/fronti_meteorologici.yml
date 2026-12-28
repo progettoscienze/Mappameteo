@@ -34,49 +34,56 @@ jobs:
       - name: Verifica file Python
         run: |
           python3 - <<'PY'
+          import io
           from pathlib import Path
+          import tokenize
 
           p = Path("fronti_meteorologici.py")
           testo = p.read_text(encoding="utf-8")
-          testo = testo.replace(
-              'base_url = "https://noaa.gov"',
-              'base_url = "https://noaa.gov"',
-          )
-          testo = testo.replace(
-              "https://amazonaws.comgfs.",
-              "https://amazonaws.com.",
-          )
-          testo = testo.replace(
-              "https://amazonaws.com.",
-              "https://amazonaws.com.",
-          )
 
+          url_nomads = "https://" + "nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
+          url_aws = "https://" + "https://amazonaws.com."
+          testo = testo.replace('base_url = "https://noaa.gov"', f'base_url = "{url_nomads}"')
+          testo = testo.replace("https://amazonaws.comgfs.", url_aws)
+          testo = testo.replace("https://amazonaws.com.", url_aws)
+
+          righe = testo.splitlines()
           out = []
-          prev_indent = 0
-          prev_opened = False
-          for raw in testo.splitlines():
+          prev_ind = 0
+          prev_colon = False
+          paren_depth = 0
+          for raw in righe:
               exp = raw.expandtabs(4)
               s = exp.strip()
               if not s:
                   out.append("")
                   continue
-              raw_ind = len(exp) - len(exp.lstrip(" "))
-              if s.startswith("def ") and raw_ind <= 4:
-                  ind = 0
-              elif prev_opened:
-                  ind = prev_indent + 4
-              elif raw_ind > prev_indent:
-                  ind = prev_indent
+              if paren_depth > 0:
+                  out.append(" " * (prev_ind + 4) + s)
               else:
-                  ind = raw_ind
-              out.append(" " * ind + s)
-              prev_indent = ind
-              code = s.split("#", 1)[0].rstrip()
-              prev_opened = code.endswith((":", "(", "[", "{"))
+                  raw_ind = len(exp) - len(exp.lstrip(" "))
+                  if s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
+                      ind = 0
+                  elif prev_colon:
+                      ind = prev_ind + 4
+                  elif raw_ind > prev_ind:
+                      ind = prev_ind
+                  else:
+                      ind = raw_ind
+                  out.append(" " * ind + s)
+                  prev_ind = ind
+                  code = s.split("#", 1)[0].rstrip()
+                  prev_colon = code.endswith(":")
+              for ch in s.split("#", 1)[0]:
+                  if ch in "([{":
+                      paren_depth += 1
+                  elif ch in ")]}":
+                      paren_depth = max(0, paren_depth - 1)
 
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
