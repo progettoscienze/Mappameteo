@@ -128,14 +128,14 @@ jobs:
                   ast.parse(src)
                   break
               except SyntaxError as e:
-              if e.msg in ("unmatched ')'", "unmatched ']'", "unmatched '}'") and e.lineno:
+                  if e.msg in ("unmatched ')'", "unmatched ']'", "unmatched '}'") and e.lineno:
                       idx = e.lineno - 1
                       ch = e.msg[-2]
                       out[idx] = out[idx].replace(ch, "", 1)
-
                   else:
                       print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
                       break
+
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
