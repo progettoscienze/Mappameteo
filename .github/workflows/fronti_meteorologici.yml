@@ -34,25 +34,27 @@ jobs:
       - name: Verifica file Python
         run: |
           python3 - <<'PY'
-          import io
           from pathlib import Path
-          import tokenize
 
           p = Path("fronti_meteorologici.py")
           testo = p.read_text(encoding="utf-8")
 
           url_nomads = "https://" + "nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
           url_aws = "https://" + "https://amazonaws.com."
+          for vecchio in (
+              "https://https://amazonaws.com.",
+              "https://amazonaws.comgfs.",
+              "https://amazonaws.com.",
+          ):
+              testo = testo.replace(vecchio, url_aws)
           testo = testo.replace('base_url = "https://noaa.gov"', f'base_url = "{url_nomads}"')
-          testo = testo.replace("https://amazonaws.comgfs.", url_aws)
-          testo = testo.replace("https://amazonaws.com.", url_aws)
 
-          righe = testo.splitlines()
           out = []
+          stack = []
           prev_ind = 0
           prev_colon = False
           paren_depth = 0
-          for raw in righe:
+          for raw in testo.splitlines():
               exp = raw.expandtabs(4)
               s = exp.strip()
               if not s:
@@ -62,18 +64,32 @@ jobs:
                   out.append(" " * (prev_ind + 4) + s)
               else:
                   raw_ind = len(exp) - len(exp.lstrip(" "))
-                  if s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
+                  if s.startswith(("except ", "except:", "finally:")):
+                      while stack and stack[-1][0] != "try":
+                          stack.pop()
+                      ind = stack[-1][1] if stack else 0
+                  elif s.startswith(("elif ", "else:")):
+                      while stack and stack[-1][0] not in ("if", "elif", "for", "while", "try"):
+                          stack.pop()
+                      ind = stack[-1][1] if stack else 0
+                  elif s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
+                      stack.clear()
                       ind = 0
                   elif prev_colon:
                       ind = prev_ind + 4
-                  elif raw_ind > prev_ind:
-                      ind = prev_ind
                   else:
-                      ind = raw_ind
+                      ind = min(raw_ind, prev_ind)
+                      while stack and stack[-1][1] >= ind:
+                          stack.pop()
+
                   out.append(" " * ind + s)
                   prev_ind = ind
                   code = s.split("#", 1)[0].rstrip()
                   prev_colon = code.endswith(":")
+                  if prev_colon:
+                      parola = code.split(":", 1)[0].split()[0]
+                      stack.append((parola, ind))
+
               for ch in s.split("#", 1)[0]:
                   if ch in "([{":
                       paren_depth += 1
@@ -83,6 +99,7 @@ jobs:
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
