@@ -35,12 +35,49 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path("fronti_meteorologici.py")
-          righe = p.read_text(encoding="utf-8").expandtabs(4).splitlines()
-          for idx in range(284, min(315, len(righe))):
-              print(f"{idx+1:4d}: {righe[idx]!r}")
+          testo = p.read_text(encoding="utf-8")
+          testo = testo.replace(
+              'base_url = "https://noaa.gov"',
+              'base_url = "https://noaa.gov"',
+          )
+          testo = testo.replace(
+              "https://amazonaws.comgfs.",
+              "https://amazonaws.com.",
+          )
+          testo = testo.replace(
+              "https://amazonaws.com.",
+              "https://amazonaws.com.",
+          )
+
+          out = []
+          prev_indent = 0
+          prev_opened = False
+          for raw in testo.splitlines():
+              exp = raw.expandtabs(4)
+              s = exp.strip()
+              if not s:
+                  out.append("")
+                  continue
+              raw_ind = len(exp) - len(exp.lstrip(" "))
+              if s.startswith("def ") and raw_ind <= 4:
+                  ind = 0
+              elif prev_opened:
+                  ind = prev_indent + 4
+              elif raw_ind > prev_indent:
+                  ind = prev_indent
+              else:
+                  ind = raw_ind
+              out.append(" " * ind + s)
+              prev_indent = ind
+              code = s.split("#", 1)[0].rstrip()
+              prev_opened = code.endswith((":", "(", "[", "{"))
+
+          p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
