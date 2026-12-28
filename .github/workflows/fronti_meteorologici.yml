@@ -94,11 +94,10 @@ jobs:
                   elif prev_colon:
                       ind = prev_ind + 4
                   else:
-                      ind = min(raw_ind, prev_ind)
-                      while stack and stack[-1][1] >= ind:
-                          stack.pop()
+                      ind = stack[-1][1] + 4 if stack else 0
 
-                  out.append(" " * ind + s)
+
+               out.append(" " * ind + s)
                   prev_ind = ind
                   code = s.split("#", 1)[0].rstrip()
                   prev_colon = code.endswith(":") and prima in BLOCCHI
