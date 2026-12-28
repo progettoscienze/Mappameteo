@@ -36,9 +36,22 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           p = Path("fronti_meteorologici.py")
-          testo = p.read_text(encoding="utf-8")
-          righe = [r.lstrip("\t") for r in testo.splitlines()]
-          testo = "\n".join(righe) + "\n"
+          righe = [r.lstrip("\t") for r in p.read_text(encoding="utf-8").splitlines()]
+          out = []
+          dentro_def = False
+          for r in righe:
+              s = r.strip()
+              if r.startswith("def "):
+                  dentro_def = True
+                  out.append(r)
+              elif r.startswith(("class ", 'if __name__ == "__main__":')):
+                  dentro_def = False
+                  out.append(r)
+              elif dentro_def and s and not r.startswith(" "):
+                  out.append("    " + r)
+              else:
+                  out.append(r)
+          testo = "\n".join(out) + "\n"
           testo = testo.replace(
               'base_url = "https://noaa.gov"',
               'base_url = "https://noaa.gov"',
@@ -50,6 +63,7 @@ jobs:
           p.write_text(testo, encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
