@@ -181,7 +181,7 @@ def scarica_gfs_nomads(cartella_cache='cache_gfs_v9'):
     ora_ciclo = adesso.hour // 6 * 6
     base = adesso.replace(hour=ora_ciclo, minute=0, second=0, microsecond=0)
     candidati = [base - timedelta(hours=6 * k) for k in range(6)]
-    base_url = 'noaa.gov'
+base_url = "https://noaa.gov"
     for run_dt in candidati:
         ymd = run_dt.strftime('%Y%m%d')
         hh = run_dt.strftime('%H')
