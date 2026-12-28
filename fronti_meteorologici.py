@@ -369,16 +369,22 @@ def _unisci_segmenti_xy(fronti, soglia_m=620000.0):
                 t2, s2 = uniti[j]
                 if t1 != t2:
                     continue
-                    opzioni = [(float(np.hypot(s1[-1] - s2[0])), np.vstack([s1, s2])), (float(np.hypot(s1[-1] - s2[-1])), np.vstack([s1, s2[::-1]])), (float(np.hypot(s1[0] - s2[-1])), np.vstack([s2, s1])), (float(np.hypot(s1[0] - s2[0])), np.vstack([s2[::-1], s1]))]
-                    dist_min, unito = min(opzioni, key=lambda x: x[0])
-                    if dist_min < soglia_m:
-                        uniti[i] = (t1, unito)
-                        del uniti[j]
-                        cambiato = True
-                        break
-                        if cambiato:
-                            break
-                            return uniti
+                                    opzioni = [
+                    (float(np.hypot(*(s1[-1] - s2[0]))), np.vstack([s1, s2])),
+                    (float(np.hypot(*(s1[-1] - s2[-1]))), np.vstack([s1, s2[::-1]])),
+                    (float(np.hypot(*(s1[0] - s2[-1]))), np.vstack([s2, s1])),
+                    (float(np.hypot(*(s1[0] - s2[0]))), np.vstack([s2[::-1], s1])),
+                ]
+                dist_min, unito = min(opzioni, key=lambda x: x[0])
+                if dist_min < soglia_m:
+                    uniti[i] = (t1, unito)
+                    del uniti[j]
+                    cambiato = True
+                    break
+            if cambiato:
+                break
+    return uniti
+
 
 def _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.15, soglia_out=0.5):
     stato = 'stazionario'
