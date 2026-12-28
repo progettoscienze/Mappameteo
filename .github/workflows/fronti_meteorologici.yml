@@ -31,6 +31,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install numpy scipy matplotlib cartopy metpy xarray netCDF4 cfgrib eccodes
 
+      - name: Verifica file Python
+        run: |
+          wc -l "fronti meteorologici.py"
+          grep -n "def scarica_gfs_aws_s3" "fronti meteorologici.py"
+          python3 -m py_compile "fronti meteorologici.py"
+
       - name: Esegui script fronti (solo dati reali)
         run: |
           if [ -f "fronti meteorologici.py" ]; then
@@ -42,12 +48,8 @@ jobs:
             exit 1
           fi
 
-      - name: Salva le mappe generate nel repository
-        run: |
-          git config user.name "actions-user"
-          git config user.email "actions@github.com"
-          git add mappe_fronti/
-          git diff --cached --quiet || git commit -m "Aggiorna mappe fronti reali GFS (Analisi, +24h, +48h)"
-          git push
+
+
+
 
 
