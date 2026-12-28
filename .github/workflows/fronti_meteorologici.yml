@@ -65,9 +65,17 @@ jobs:
               if not s:
                   out.append("")
                   continue
-              if paren_depth > 0:
+              if s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
+                  paren_depth = 0
+                  stack.clear()
+                  out.append(s)
+                  prev_ind = 0
+                  prev_colon = True
+                  stack.append((s.split("(", 1)[0].split()[0], 0))
+              elif paren_depth > 0:
                   out.append(" " * (prev_ind + 4) + s)
               else:
+
                   raw_ind = len(exp) - len(exp.lstrip(" "))
                   parti = s.split("(", 1)[0].split(":", 1)[0].split()
                   prima = parti[0] if parti else ""
