@@ -3,8 +3,8 @@ Carta sinottica automatica multi-livello e multi-modello v9 (GFS 0.25° + DWD IC
   - Nessun dato sintetico: se tutte le sorgenti reali falliscono termina con exit code != 0.
   - Scarica l'intera sequenza temporale ogni 6 ore (T+00, +06, +12, +18, +24, +30, +36, +42, +48 h):
       1. NOAA GFS 0.25° nativo da AWS S3 (fallback NOMADS 0.50° e Open-Meteo GFS) con 34 campi GRIB2.
-      2. DWD ICON (ICON Global + ICON Europe) da Open-Meteo /v1/dwd-icon sugli stessi livelli
-         isobarici (1000, 925, 850, 700, 500, 300 hPa), MSLP, vento 10 m, omega 700 hPa e pioggia.
+      2. DWD ICON da Open-Meteo /v1/dwd-icon sugli stessi livelli isobarici
+         (1000, 925, 850, 700, 500, 300 hPa), MSLP, vento 10 m, omega 700 hPa e pioggia.
   - Fusione pesata GFS + ICON crescente con la scadenza (da 65/35 a T+00h fino a 55/45 a T+48h)
     per ridurre la deriva di fase e la perdita di nitidezza dei fronti a +24 h e +48 h.
   - Diagnostica frontale su griglia metrica 16 km:
@@ -14,6 +14,7 @@ Carta sinottica automatica multi-livello e multi-modello v9 (GFS 0.25° + DWD IC
       * Tracciamento temporale semi-lagrangiano sulle scadenze intermedie (passo 6 h).
       * Orientamento fisico MetPy (freddo verso +grad(tau), caldo verso -grad(tau)).
 """
+
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -26,12 +27,14 @@ import matplotlib.patheffects as pe
 from matplotlib.lines import Line2D
 from scipy.interpolate import RegularGridInterpolator, splprep, splev
 from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
+
 try:
     import cartopy.crs as ccrs
     import cartopy.feature as cfeature
     HAS_CARTOPY = True
 except ImportError:
     HAS_CARTOPY = False
+
 try:
     import metpy.calc as mpcalc
     from metpy.units import units
@@ -39,94 +42,181 @@ try:
     HAS_METPY = True
 except ImportError:
     HAS_METPY = False
+
 DOMINIO_LON = (-72.0, 68.0)
 DOMINIO_LAT = (30.0, 78.0)
+
 FETCH_LON = (-108.0, 108.0)
 FETCH_LAT = (10.0, 88.0)
+
 ORE_SEQUENZA = [0, 6, 12, 18, 24, 30, 36, 42, 48]
-SCADENZE = [(0, 'Analisi (T + 00 h)'), (24, 'Previsione +24 h'), (48, 'Previsione +48 h')]
+
+SCADENZE = [
+    (0, "Analisi (T + 00 h)"),
+    (24, "Previsione +24 h"),
+    (48, "Previsione +48 h"),
+]
 MS_TO_KNOTS = 1.9438444924
+
 ISOTERME_LIVELLI = [-30, -20, -10, 0, 10, 20, 30]
-ISOTERME_COLORI = {-30: '#311b92', -20: '#1565c0', -10: '#29b6f6', 0: '#1b263b', 10: '#f59e0b', 20: '#ea580c', 30: '#991b1b'}
+ISOTERME_COLORI = {
+    -30: "#311b92",
+    -20: "#1565c0",
+    -10: "#29b6f6",
+    0: "#1b263b",
+    10: "#f59e0b",
+    20: "#ea580c",
+    30: "#991b1b",
+}
+
 LIVELLI_COMPLETI = (1000, 925, 850, 700, 500)
-TARGET_GRIB_BASE = {('PRMSL', 'mean sea level'), ('UGRD', '10 m above ground'), ('VGRD', '10 m above ground'), *((var, f'{lev} mb') for lev in LIVELLI_COMPLETI for var in ('TMP', 'RH', 'UGRD', 'VGRD', 'HGT')), ('UGRD', '300 mb'), ('VGRD', '300 mb'), ('VVEL', '700 mb')}
-TARGET_GRIB_EXTRA = {('PWAT', 'entire atmosphere (considered as a single layer)'), ('RH', 'entire atmosphere (considered as a single layer)'), ('PRATE', 'surface')}
+
+TARGET_GRIB_BASE = {
+    ("PRMSL", "mean sea level"),
+    ("UGRD", "10 m above ground"),
+    ("VGRD", "10 m above ground"),
+    *(
+        (var, f"{lev} mb")
+        for lev in LIVELLI_COMPLETI
+        for var in ("TMP", "RH", "UGRD", "VGRD", "HGT")
+    ),
+    ("UGRD", "300 mb"),
+    ("VGRD", "300 mb"),
+    ("VVEL", "700 mb"),
+}
+
+TARGET_GRIB_EXTRA = {
+    ("PWAT", "entire atmosphere (considered as a single layer)"),
+    ("RH", "entire atmosphere (considered as a single layer)"),
+    ("PRATE", "surface"),
+}
+
 
 def _parsa_indice_grib(testo_idx):
     righe = [r.strip() for r in testo_idx.splitlines() if r.strip()]
     voci = []
     for r in righe:
-        parti = r.split(':')
+        parti = r.split(":")
         if len(parti) >= 5:
             voci.append((int(parti[1]), parti[3], parti[4]))
+
     ranges = []
     n_base = 0
     for i, (offset, var, lev) in enumerate(voci):
         coppia = (var, lev)
-        is_pwat = var == 'PWAT' and 'entire atmosphere' in lev
-        is_rh_col = var == 'RH' and 'entire atmosphere' in lev
-        is_prate = var == 'PRATE' and 'surface' in lev
+        is_pwat = var == "PWAT" and "entire atmosphere" in lev
+        is_rh_col = var == "RH" and "entire atmosphere" in lev
+        is_prate = var == "PRATE" and "surface" in lev
         if coppia in TARGET_GRIB_BASE or coppia in TARGET_GRIB_EXTRA or is_pwat or is_rh_col or is_prate:
             if coppia in TARGET_GRIB_BASE:
                 n_base += 1
-            fine = voci[i + 1][0] - 1 if i + 1 < len(voci) else ''
+            fine = voci[i + 1][0] - 1 if i + 1 < len(voci) else ""
             ranges.append((offset, fine))
-    return (ranges, n_base)
+    return ranges, n_base
+
 
 def _normalizza_ds(ds):
-    lon_name = 'longitude' if 'longitude' in ds.coords else 'lon'
-    lat_name = 'latitude' if 'latitude' in ds.coords else 'lat'
-    lon_vals = (ds[lon_name].values + 180.0) % 360.0 - 180.0
+    lon_name = "longitude" if "longitude" in ds.coords else "lon"
+    lat_name = "latitude" if "latitude" in ds.coords else "lat"
+    lon_vals = ((ds[lon_name].values + 180.0) % 360.0) - 180.0
     ds = ds.assign_coords({lon_name: lon_vals}).sortby(lon_name).sortby(lat_name)
-    return ds.sel({lon_name: slice(FETCH_LON[0], FETCH_LON[1]), lat_name: slice(FETCH_LAT[0], FETCH_LAT[1])})
+    return ds.sel(
+        {
+            lon_name: slice(FETCH_LON[0], FETCH_LON[1]),
+            lat_name: slice(FETCH_LAT[0], FETCH_LAT[1]),
+        }
+    )
+
 
 def _estrai_griglia_da_grib(percorso_grib):
     import cfgrib
-    kw_base = {'backend_kwargs': {'indexpath': ''}}
+
+    kw_base = {"backend_kwargs": {"indexpath": ""}}
     ds_liv = {}
     for lev in LIVELLI_COMPLETI:
-        ds_liv[lev] = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'isobaricInhPa', 'level': lev}, **kw_base))
-    ds_300 = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'isobaricInhPa', 'level': 300}, **kw_base))
-    ds_mslp = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'meanSea'}, **kw_base))
-    ds_10m = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'heightAboveGround', 'level': 10}, **kw_base))
-    lon = ds_liv[850]['longitude'].values.astype(float)
-    lat = ds_liv[850]['latitude'].values.astype(float)
-    nome_p = 'prmsl' if 'prmsl' in ds_mslp.data_vars else list(ds_mslp.data_vars)[0]
-    campo = {'mslp': ds_mslp[nome_p].values.astype(float) / 100.0, 'u_10': ds_10m['u10'].values.astype(float), 'v_10': ds_10m['v10'].values.astype(float), 'u_300': ds_300['u'].values.astype(float), 'v_300': ds_300['v'].values.astype(float), 'spessore_1000_500': ds_liv[500]['gh'].values.astype(float) - ds_liv[1000]['gh'].values.astype(float)}
+        ds_liv[lev] = _normalizza_ds(
+            cfgrib.open_dataset(
+                percorso_grib,
+                filter_by_keys={"typeOfLevel": "isobaricInhPa", "level": lev},
+                **kw_base,
+            )
+        )
+    ds_300 = _normalizza_ds(
+        cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "isobaricInhPa", "level": 300}, **kw_base)
+    )
+    ds_mslp = _normalizza_ds(
+        cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "meanSea"}, **kw_base)
+    )
+    ds_10m = _normalizza_ds(
+        cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "heightAboveGround", "level": 10}, **kw_base)
+    )
+
+    lon = ds_liv[850]["longitude"].values.astype(float)
+    lat = ds_liv[850]["latitude"].values.astype(float)
+    nome_p = "prmsl" if "prmsl" in ds_mslp.data_vars else list(ds_mslp.data_vars)[0]
+
+    campo = {
+        "mslp": ds_mslp[nome_p].values.astype(float) / 100.0,
+        "u_10": ds_10m["u10"].values.astype(float),
+        "v_10": ds_10m["v10"].values.astype(float),
+        "u_300": ds_300["u"].values.astype(float),
+        "v_300": ds_300["v"].values.astype(float),
+        "spessore_1000_500": (
+            ds_liv[500]["gh"].values.astype(float) - ds_liv[1000]["gh"].values.astype(float)
+        ),
+    }
+
     for lev in LIVELLI_COMPLETI:
         d = ds_liv[lev]
-        campo[f'T_{lev}'] = d['t'].values.astype(float) - 273.15
-        campo[f'RH_{lev}'] = d['r'].values.astype(float)
-        campo[f'u_{lev}'] = d['u'].values.astype(float)
-        campo[f'v_{lev}'] = d['v'].values.astype(float)
-        campo[f'gh_{lev}'] = d['gh'].values.astype(float)
-    if 'w' in ds_liv[700].data_vars:
-        campo['omega_700'] = ds_liv[700]['w'].values.astype(float)
+        campo[f"T_{lev}"] = d["t"].values.astype(float) - 273.15
+        campo[f"RH_{lev}"] = d["r"].values.astype(float)
+        campo[f"u_{lev}"] = d["u"].values.astype(float)
+        campo[f"v_{lev}"] = d["v"].values.astype(float)
+        campo[f"gh_{lev}"] = d["gh"].values.astype(float)
+
+    if "w" in ds_liv[700].data_vars:
+        campo["omega_700"] = ds_liv[700]["w"].values.astype(float)
     else:
-        campo['omega_700'] = np.zeros_like(campo['T_700'])
+        campo["omega_700"] = np.zeros_like(campo["T_700"])
+
     for ds in (*ds_liv.values(), ds_300, ds_mslp, ds_10m):
         ds.close()
+
     try:
-        ds_atm = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'atmosphereSingleLayer'}, **kw_base))
-        if 'pwat' in ds_atm.data_vars:
-            campo['pwat'] = ds_atm['pwat'].values.astype(float)
-        if 'r' in ds_atm.data_vars:
-            campo['rh_col'] = ds_atm['r'].values.astype(float)
+        ds_atm = _normalizza_ds(
+            cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "atmosphereSingleLayer"}, **kw_base)
+        )
+        if "pwat" in ds_atm.data_vars:
+            campo["pwat"] = ds_atm["pwat"].values.astype(float)
+        if "r" in ds_atm.data_vars:
+            campo["rh_col"] = ds_atm["r"].values.astype(float)
         ds_atm.close()
     except Exception:
         pass
+
     try:
-        ds_sfc = _normalizza_ds(cfgrib.open_dataset(percorso_grib, filter_by_keys={'typeOfLevel': 'surface'}, **kw_base))
-        if 'prate' in ds_sfc.data_vars:
-            campo['prate'] = ds_sfc['prate'].values.astype(float) * 3600.0
+        ds_sfc = _normalizza_ds(
+            cfgrib.open_dataset(percorso_grib, filter_by_keys={"typeOfLevel": "surface"}, **kw_base)
+        )
+        if "prate" in ds_sfc.data_vars:
+            campo["prate"] = ds_sfc["prate"].values.astype(float) * 3600.0
         ds_sfc.close()
     except Exception:
         pass
-    if 'rh_col' not in campo:
-        campo['rh_col'] = 0.15 * campo['RH_1000'] + 0.25 * campo['RH_925'] + 0.3 * campo['RH_850'] + 0.2 * campo['RH_700'] + 0.1 * campo['RH_500']
-    if 'prate' not in campo:
-        campo['prate'] = np.clip(-campo['omega_700'] * 1.4, 0.0, 12.0)
-    return (lon, lat, campo)
+
+    if "rh_col" not in campo:
+        campo["rh_col"] = (
+            0.15 * campo["RH_1000"]
+            + 0.25 * campo["RH_925"]
+            + 0.30 * campo["RH_850"]
+            + 0.20 * campo["RH_700"]
+            + 0.10 * campo["RH_500"]
+        )
+    if "prate" not in campo:
+        campo["prate"] = np.clip(-campo["omega_700"] * 1.4, 0.0, 12.0)
+
+    return lon, lat, campo
+
 
 def scarica_gfs_aws_s3(cartella_cache="cache_gfs_v9"):
     """Scarica GFS 0.25° nativo su 9 scadenze (00..48h ogni 6h) con 34 campi per scadenza."""
@@ -491,290 +581,462 @@ def _estrai_sottosequenze(maschera_bool, min_punti=9, gap_max=8):
                                     return intervalli
 
 def _calcola_diagnostica_metrica(lon, lat, campo, proiezione, passo_km=16.0):
-    te_1000 = calcola_theta_e_livello(campo['T_1000'], campo['RH_1000'], 1000.0)
-    te_925 = calcola_theta_e_livello(campo['T_925'], campo['RH_925'], 925.0)
-    te_850 = calcola_theta_e_livello(campo['T_850'], campo['RH_850'], 850.0)
-    te_700 = calcola_theta_e_livello(campo['T_700'], campo['RH_700'], 700.0)
-    theta_comp = 0.15 * te_1000 + 0.25 * te_925 + 0.4 * te_850 + 0.2 * te_700
-    u_low = 0.2 * campo['u_1000'] + 0.35 * campo['u_925'] + 0.3 * campo['u_850'] + 0.15 * campo['u_700']
-    v_low = 0.2 * campo['v_1000'] + 0.35 * campo['v_925'] + 0.3 * campo['v_850'] + 0.15 * campo['v_700']
-    u_steer = 0.55 * campo['u_700'] + 0.45 * campo['u_500']
-    v_steer = 0.55 * campo['v_700'] + 0.45 * campo['v_500']
+    te_1000 = calcola_theta_e_livello(campo["T_1000"], campo["RH_1000"], 1000.0)
+    te_925 = calcola_theta_e_livello(campo["T_925"], campo["RH_925"], 925.0)
+    te_850 = calcola_theta_e_livello(campo["T_850"], campo["RH_850"], 850.0)
+    te_700 = calcola_theta_e_livello(campo["T_700"], campo["RH_700"], 700.0)
+    theta_comp = 0.15 * te_1000 + 0.25 * te_925 + 0.40 * te_850 + 0.20 * te_700
+
+    u_low = 0.20 * campo["u_1000"] + 0.35 * campo["u_925"] + 0.30 * campo["u_850"] + 0.15 * campo["u_700"]
+    v_low = 0.20 * campo["v_1000"] + 0.35 * campo["v_925"] + 0.30 * campo["v_850"] + 0.15 * campo["v_700"]
+    u_steer = 0.55 * campo["u_700"] + 0.45 * campo["u_500"]
+    v_steer = 0.55 * campo["v_700"] + 0.45 * campo["v_500"]
+
     geo = ccrs.PlateCarree()
     ang_lon = np.array([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LON[0], DOMINIO_LON[1], 0.0, 0.0])
     ang_lat = np.array([DOMINIO_LAT[0], DOMINIO_LAT[0], DOMINIO_LAT[1], DOMINIO_LAT[1], DOMINIO_LAT[0], DOMINIO_LAT[1]])
     ang_xy = proiezione.transform_points(geo, ang_lon, ang_lat)
-    margine_m = 750000.0
-    x_min, x_max = (float(np.nanmin(ang_xy[:, 0])) - margine_m, float(np.nanmax(ang_xy[:, 0])) + margine_m)
-    y_min, y_max = (float(np.nanmin(ang_xy[:, 1])) - margine_m, float(np.nanmax(ang_xy[:, 1])) + margine_m)
+    margine_m = 750_000.0
+    x_min, x_max = float(np.nanmin(ang_xy[:, 0])) - margine_m, float(np.nanmax(ang_xy[:, 0])) + margine_m
+    y_min, y_max = float(np.nanmin(ang_xy[:, 1])) - margine_m, float(np.nanmax(ang_xy[:, 1])) + margine_m
+
     ds_m = passo_km * 1000.0
     xs = np.arange(x_min, x_max + ds_m * 0.5, ds_m)
     ys = np.arange(y_min, y_max + ds_m * 0.5, ds_m)
     XX, YY = np.meshgrid(xs, ys)
+
     ll = geo.transform_points(proiezione, XX, YY)
     LON_P = ll[:, :, 0]
     LAT_P = ll[:, :, 1]
     punti_ll = np.column_stack([LAT_P.ravel(), LON_P.ravel()])
 
     def _interp(arr2d, fill=np.nan):
-        fn = RegularGridInterpolator((lat, lon), arr2d, method='linear', bounds_error=False, fill_value=fill)
+        fn = RegularGridInterpolator((lat, lon), arr2d, method="linear", bounds_error=False, fill_value=fill)
         return fn(punti_ll).reshape(XX.shape)
-        tau = gaussian_filter(np.nan_to_num(_interp(theta_comp), nan=295.0), sigma=5.8)
-        dz_p = gaussian_filter(np.nan_to_num(_interp(campo['spessore_1000_500']), nan=5400.0), sigma=5.2)
-        rh_p = gaussian_filter(np.nan_to_num(_interp(campo['rh_col']), nan=65.0), sigma=3.8)
-        mslp_p = gaussian_filter(np.nan_to_num(_interp(campo['mslp']), nan=1013.0), sigma=3.5)
-        omega_p = gaussian_filter(np.nan_to_num(_interp(campo['omega_700']), nan=0.0), sigma=3.4)
-        prate_p = gaussian_filter(np.nan_to_num(_interp(campo['prate']), nan=0.0), sigma=2.8)
-        u_low_p, v_low_p = proiezione.transform_vectors(geo, LON_P, LAT_P, gaussian_filter(np.nan_to_num(_interp(u_low), nan=0.0), sigma=4.0), gaussian_filter(np.nan_to_num(_interp(v_low), nan=0.0), sigma=4.0))
-        u_850_p, v_850_p = proiezione.transform_vectors(geo, LON_P, LAT_P, gaussian_filter(np.nan_to_num(_interp(campo['u_850']), nan=0.0), sigma=3.8), gaussian_filter(np.nan_to_num(_interp(campo['v_850']), nan=0.0), sigma=3.8))
-        u_steer_p, v_steer_p = proiezione.transform_vectors(geo, LON_P, LAT_P, gaussian_filter(np.nan_to_num(_interp(u_steer), nan=0.0), sigma=4.5), gaussian_filter(np.nan_to_num(_interp(v_steer), nan=0.0), sigma=4.5))
-        jet_speed = np.hypot(gaussian_filter(np.nan_to_num(_interp(campo['u_300']), nan=0.0), sigma=4.0), gaussian_filter(np.nan_to_num(_interp(campo['v_300']), nan=0.0), sigma=4.0))
-        dtau_dy, dtau_dx = np.gradient(tau, ds_m, ds_m)
-        mag_grad = np.hypot(dtau_dx, dtau_dy)
-        nx = dtau_dx / (mag_grad + 1e-12)
-        ny = dtau_dy / (mag_grad + 1e-12)
-        dmag_dy, dmag_dx = np.gradient(mag_grad, ds_m, ds_m)
-        tfp = gaussian_filter(-(dmag_dx * nx + dmag_dy * ny), sigma=2.0)
-        du_dy, du_dx = np.gradient(u_850_p, ds_m, ds_m)
-        dv_dy, dv_dx = np.gradient(v_850_p, ds_m, ds_m)
-        frontogenesi = gaussian_filter(-(dtau_dx * (du_dx * dtau_dx + dv_dx * dtau_dy) + dtau_dy * (du_dy * dtau_dx + dv_dy * dtau_dy)) / (mag_grad + 1e-12), sigma=2.4)
-        vort_850 = gaussian_filter(dv_dx - du_dy, sigma=2.6)
-        dtfp_dy, dtfp_dx = np.gradient(tfp, ds_m, ds_m)
-        asse_frontale = dtfp_dx * nx + dtfp_dy * ny
-        dloc_dy, dloc_dx = np.gradient(asse_frontale, ds_m, ds_m)
-        curvatura_cresta = dloc_dx * nx + dloc_dy * ny
-        ddz_dy, ddz_dx = np.gradient(dz_p, ds_m, ds_m)
-        grad_dz = np.hypot(ddz_dx, ddz_dy)
-        lap_tau = gaussian_filter(np.gradient(dtau_dx, ds_m, axis=1) + np.gradient(dtau_dy, ds_m, axis=0), sigma=2.4)
-        dp_dy, dp_dx = np.gradient(mslp_p, ds_m, ds_m)
-        lap_p = gaussian_filter(np.gradient(dp_dx, ds_m, axis=1) + np.gradient(dp_dy, ds_m, axis=0), sigma=2.5)
-        in_dominio = (LON_P >= DOMINIO_LON[0] - 1.0) & (LON_P <= DOMINIO_LON[1] + 1.0) & (LAT_P >= DOMINIO_LAT[0] - 1.0) & (LAT_P <= DOMINIO_LAT[1] + 1.0)
-        p68_grad = float(np.nanpercentile(mag_grad[in_dominio], 68)) + 1e-12
-        p68_dz = float(np.nanpercentile(grad_dz[in_dominio], 68)) + 1e-12
-        p75_fg = float(np.nanpercentile(np.clip(frontogenesi[in_dominio], 0.0, None), 75)) + 1e-12
-        g_norm = np.clip(mag_grad / p68_grad, 0.0, 3.0)
-        dz_norm = np.clip(grad_dz / p68_dz, 0.0, 3.0)
-        fg_norm = np.clip(frontogenesi / p75_fg, 0.0, 2.5)
-        vort_bonus = np.clip(vort_850 / 3.5e-05, -0.25, 0.65)
-        omega_bonus = np.clip(-omega_p / 0.35, -0.15, 0.5)
-        prate_bonus = np.clip(prate_p / 1.8, 0.0, 0.35)
-        jet_bonus = np.clip((jet_speed - 24.0) / 35.0, 0.0, 0.25)
-        rh_factor = 0.86 + 0.28 * np.clip(rh_p / 100.0, 0.0, 1.0)
-        forza_istantanea = (0.44 * g_norm + 0.24 * dz_norm + 0.2 * fg_norm + 0.12 * (vort_bonus + omega_bonus + prate_bonus + jet_bonus)) * rh_factor
-        return {'xs': xs, 'ys': ys, 'ds_m': ds_m, 'LON_P': LON_P, 'LAT_P': LAT_P, 'in_dominio': in_dominio, 'nx': nx, 'ny': ny, 'tfp': tfp, 'asse_frontale': asse_frontale, 'curvatura_cresta': curvatura_cresta, 'lap_tau': lap_tau, 'lap_p': lap_p, 'mslp_p': mslp_p, 'u_low_p': u_low_p, 'v_low_p': v_low_p, 'u_steer_p': u_steer_p, 'v_steer_p': v_steer_p, 'forza_istantanea': forza_istantanea}
+
+    tau = gaussian_filter(np.nan_to_num(_interp(theta_comp), nan=295.0), sigma=5.8)
+    dz_p = gaussian_filter(np.nan_to_num(_interp(campo["spessore_1000_500"]), nan=5400.0), sigma=5.2)
+    rh_p = gaussian_filter(np.nan_to_num(_interp(campo["rh_col"]), nan=65.0), sigma=3.8)
+    mslp_p = gaussian_filter(np.nan_to_num(_interp(campo["mslp"]), nan=1013.0), sigma=3.5)
+    omega_p = gaussian_filter(np.nan_to_num(_interp(campo["omega_700"]), nan=0.0), sigma=3.4)
+    prate_p = gaussian_filter(np.nan_to_num(_interp(campo["prate"]), nan=0.0), sigma=2.8)
+
+    u_low_p, v_low_p = proiezione.transform_vectors(
+        geo, LON_P, LAT_P,
+        gaussian_filter(np.nan_to_num(_interp(u_low), nan=0.0), sigma=4.0),
+        gaussian_filter(np.nan_to_num(_interp(v_low), nan=0.0), sigma=4.0),
+    )
+    u_850_p, v_850_p = proiezione.transform_vectors(
+        geo, LON_P, LAT_P,
+        gaussian_filter(np.nan_to_num(_interp(campo["u_850"]), nan=0.0), sigma=3.8),
+        gaussian_filter(np.nan_to_num(_interp(campo["v_850"]), nan=0.0), sigma=3.8),
+    )
+    u_steer_p, v_steer_p = proiezione.transform_vectors(
+        geo, LON_P, LAT_P,
+        gaussian_filter(np.nan_to_num(_interp(u_steer), nan=0.0), sigma=4.5),
+        gaussian_filter(np.nan_to_num(_interp(v_steer), nan=0.0), sigma=4.5),
+    )
+    jet_speed = np.hypot(
+        gaussian_filter(np.nan_to_num(_interp(campo["u_300"]), nan=0.0), sigma=4.0),
+        gaussian_filter(np.nan_to_num(_interp(campo["v_300"]), nan=0.0), sigma=4.0),
+    )
+
+    dtau_dy, dtau_dx = np.gradient(tau, ds_m, ds_m)
+    mag_grad = np.hypot(dtau_dx, dtau_dy)
+    nx = dtau_dx / (mag_grad + 1e-12)
+    ny = dtau_dy / (mag_grad + 1e-12)
+
+    dmag_dy, dmag_dx = np.gradient(mag_grad, ds_m, ds_m)
+    tfp = gaussian_filter(-(dmag_dx * nx + dmag_dy * ny), sigma=2.0)
+
+    du_dy, du_dx = np.gradient(u_850_p, ds_m, ds_m)
+    dv_dy, dv_dx = np.gradient(v_850_p, ds_m, ds_m)
+    frontogenesi = gaussian_filter(
+        -(
+            dtau_dx * (du_dx * dtau_dx + dv_dx * dtau_dy)
+            + dtau_dy * (du_dy * dtau_dx + dv_dy * dtau_dy)
+        )
+        / (mag_grad + 1e-12),
+        sigma=2.4,
+    )
+    vort_850 = gaussian_filter(dv_dx - du_dy, sigma=2.6)
+
+    dtfp_dy, dtfp_dx = np.gradient(tfp, ds_m, ds_m)
+    asse_frontale = dtfp_dx * nx + dtfp_dy * ny
+    dloc_dy, dloc_dx = np.gradient(asse_frontale, ds_m, ds_m)
+    curvatura_cresta = dloc_dx * nx + dloc_dy * ny
+
+    ddz_dy, ddz_dx = np.gradient(dz_p, ds_m, ds_m)
+    grad_dz = np.hypot(ddz_dx, ddz_dy)
+
+    lap_tau = gaussian_filter(
+        np.gradient(dtau_dx, ds_m, axis=1) + np.gradient(dtau_dy, ds_m, axis=0),
+        sigma=2.4,
+    )
+    dp_dy, dp_dx = np.gradient(mslp_p, ds_m, ds_m)
+    lap_p = gaussian_filter(
+        np.gradient(dp_dx, ds_m, axis=1) + np.gradient(dp_dy, ds_m, axis=0),
+        sigma=2.5,
+    )
+
+    in_dominio = (
+        (LON_P >= DOMINIO_LON[0] - 1.0)
+        & (LON_P <= DOMINIO_LON[1] + 1.0)
+        & (LAT_P >= DOMINIO_LAT[0] - 1.0)
+        & (LAT_P <= DOMINIO_LAT[1] + 1.0)
+    )
+    p68_grad = float(np.nanpercentile(mag_grad[in_dominio], 68)) + 1e-12
+    p68_dz = float(np.nanpercentile(grad_dz[in_dominio], 68)) + 1e-12
+    p75_fg = float(np.nanpercentile(np.clip(frontogenesi[in_dominio], 0.0, None), 75)) + 1e-12
+
+    g_norm = np.clip(mag_grad / p68_grad, 0.0, 3.0)
+    dz_norm = np.clip(grad_dz / p68_dz, 0.0, 3.0)
+    fg_norm = np.clip(frontogenesi / p75_fg, 0.0, 2.5)
+    vort_bonus = np.clip(vort_850 / 3.5e-5, -0.25, 0.65)
+    omega_bonus = np.clip(-omega_p / 0.35, -0.15, 0.50)
+    prate_bonus = np.clip(prate_p / 1.8, 0.0, 0.35)
+    jet_bonus = np.clip((jet_speed - 24.0) / 35.0, 0.0, 0.25)
+    rh_factor = 0.86 + 0.28 * np.clip(rh_p / 100.0, 0.0, 1.0)
+
+    forza_istantanea = (
+        0.44 * g_norm
+        + 0.24 * dz_norm
+        + 0.20 * fg_norm
+        + 0.12 * (vort_bonus + omega_bonus + prate_bonus + jet_bonus)
+    ) * rh_factor
+
+    return {
+        "xs": xs,
+        "ys": ys,
+        "ds_m": ds_m,
+        "LON_P": LON_P,
+        "LAT_P": LAT_P,
+        "in_dominio": in_dominio,
+        "nx": nx,
+        "ny": ny,
+        "tfp": tfp,
+        "asse_frontale": asse_frontale,
+        "curvatura_cresta": curvatura_cresta,
+        "lap_tau": lap_tau,
+        "lap_p": lap_p,
+        "mslp_p": mslp_p,
+        "u_low_p": u_low_p,
+        "v_low_p": v_low_p,
+        "u_steer_p": u_steer_p,
+        "v_steer_p": v_steer_p,
+        "forza_istantanea": forza_istantanea,
+    }
+
 
 def costruisci_diagnostiche_temporali(lon, lat, dati, proiezione):
     diag = {}
     for ore in ORE_SEQUENZA:
-        print(f'[DIAG] Griglia metrica 16 km + frontogenesi Petterssen per T+{ore:02d}h', flush=True)
+        print(f"[DIAG] Griglia metrica 16 km + frontogenesi Petterssen per T+{ore:02d}h", flush=True)
         diag[ore] = _calcola_diagnostica_metrica(lon, lat, dati[ore], proiezione, passo_km=16.0)
-        dt_sec = 6.0 * 3600.0
-        for idx, ore in enumerate(ORE_SEQUENZA):
-            d = diag[ore]
-            xs, ys = (d['xs'], d['ys'])
-            XX, YY = np.meshgrid(xs, ys)
-            accum = 0.56 * d['forza_istantanea']
-            peso_tot = 0.56
-            for delta_idx, peso in ((-1, 0.22), (1, 0.22)):
-                j = idx + delta_idx
-                if 0 <= j < len(ORE_SEQUENZA):
-                    d_adj = diag[ORE_SEQUENZA[j]]
-                    segno = -1.0 if delta_idx == -1 else 1.0
-                    x_src = XX + segno * 0.72 * d['u_steer_p'] * dt_sec
-                    y_src = YY + segno * 0.72 * d['v_steer_p'] * dt_sec
-                    fn = RegularGridInterpolator((ys, xs), d_adj['forza_istantanea'], method='linear', bounds_error=False, fill_value=np.nan)
-                    val_adj = fn(np.column_stack([y_src.ravel(), x_src.ravel()])).reshape(XX.shape)
-                    val_adj = np.where(np.isnan(val_adj), d['forza_istantanea'], val_adj)
-                    accum += peso * val_adj
-                    peso_tot += peso
-                    d['score_coerente'] = gaussian_filter(accum / peso_tot, sigma=1.4)
-                    return diag
+
+    dt_sec = 6.0 * 3600.0
+    for idx, ore in enumerate(ORE_SEQUENZA):
+        d = diag[ore]
+        xs, ys = d["xs"], d["ys"]
+        XX, YY = np.meshgrid(xs, ys)
+        accum = 0.56 * d["forza_istantanea"]
+        peso_tot = 0.56
+
+        for delta_idx, peso in ((-1, 0.22), (1, 0.22)):
+            j = idx + delta_idx
+            if 0 <= j < len(ORE_SEQUENZA):
+                d_adj = diag[ORE_SEQUENZA[j]]
+                segno = -1.0 if delta_idx == -1 else 1.0
+                x_src = XX + segno * 0.72 * d["u_steer_p"] * dt_sec
+                y_src = YY + segno * 0.72 * d["v_steer_p"] * dt_sec
+                fn = RegularGridInterpolator(
+                    (ys, xs),
+                    d_adj["forza_istantanea"],
+                    method="linear",
+                    bounds_error=False,
+                    fill_value=np.nan,
+                )
+                val_adj = fn(np.column_stack([y_src.ravel(), x_src.ravel()])).reshape(XX.shape)
+                val_adj = np.where(np.isnan(val_adj), d["forza_istantanea"], val_adj)
+                accum += peso * val_adj
+                peso_tot += peso
+
+        d["score_coerente"] = gaussian_filter(accum / peso_tot, sigma=1.4)
+    return diag
+
 
 def rileva_linee_frontali_da_diag(d, ore):
-    xs, ys = (d['xs'], d['ys'])
-    LON_P, LAT_P = (d['LON_P'], d['LAT_P'])
-    mslp_p = d['mslp_p']
+    xs, ys = d["xs"], d["ys"]
+    LON_P, LAT_P = d["LON_P"], d["LAT_P"]
+    mslp_p = d["mslp_p"]
+
     min_mask = (mslp_p == minimum_filter(mslp_p, size=41)) & (mslp_p < 1014.0)
     minimi_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in zip(*np.where(min_mask))]
     groenlandia_interna = (LON_P > -52.0) & (LON_P < -25.0) & (LAT_P > 65.5) & (LAT_P < 77.5)
+
     fig_tmp, ax_tmp = plt.subplots()
-    cs = ax_tmp.contour(xs, ys, d['asse_frontale'], levels=[0.0])
+    cs = ax_tmp.contour(xs, ys, d["asse_frontale"], levels=[0.0])
     segmenti_raw = cs.allsegs[0] if cs.allsegs else []
     plt.close(fig_tmp)
 
     def _campiona(arr2d, pts_xy):
-        fn = RegularGridInterpolator((ys, xs), arr2d, method='linear', bounds_error=False, fill_value=np.nan)
+        fn = RegularGridInterpolator((ys, xs), arr2d, method="linear", bounds_error=False, fill_value=np.nan)
         return fn(np.column_stack([pts_xy[:, 1], pts_xy[:, 0]]))
-        soglia_score = max(0.6, 0.68 - 0.0014 * ore)
-        fronti_grezzi = []
-        n_sotto = 0
-        for seg_xy in segmenti_raw:
-            if len(seg_xy) < 14:
+
+    soglia_score = max(0.60, 0.68 - 0.0014 * ore)
+
+    fronti_grezzi = []
+    n_sotto = 0
+    for seg_xy in segmenti_raw:
+        if len(seg_xy) < 14:
+            continue
+
+        sc_s = _campiona(d["score_coerente"], seg_xy)
+        curv_s = _campiona(d["curvatura_cresta"], seg_xy)
+        tfp_s = _campiona(d["tfp"], seg_xy)
+        dom_s = _campiona(d["in_dominio"].astype(float), seg_xy) > 0.5
+        gro_s = _campiona(groenlandia_interna.astype(float), seg_xy) > 0.5
+        p_s = _campiona(mslp_p, seg_xy)
+        lapp_seg = _campiona(d["lap_p"], seg_xy)
+
+        attivo = (
+            dom_s
+            & (~gro_s)
+            & (p_s < 1033.0)
+            & (lapp_seg > -1.35e-9)
+            & (tfp_s > 0.0)
+            & (curv_s < 0.0)
+            & (sc_s > soglia_score)
+        )
+
+        for i0, i1 in _estrai_sottosequenze(attivo, min_punti=11, gap_max=9):
+            n_sotto += 1
+            sub_xy = seg_xy[i0:i1]
+            lung_m = float(np.sum(np.hypot(np.diff(sub_xy[:, 0]), np.diff(sub_xy[:, 1]))))
+            if lung_m < 440_000.0:
                 continue
-                sc_s = _campiona(d['score_coerente'], seg_xy)
-                curv_s = _campiona(d['curvatura_cresta'], seg_xy)
-                tfp_s = _campiona(d['tfp'], seg_xy)
-                dom_s = _campiona(d['in_dominio'].astype(float), seg_xy) > 0.5
-                gro_s = _campiona(groenlandia_interna.astype(float), seg_xy) > 0.5
-                p_s = _campiona(mslp_p, seg_xy)
-                lapp_seg = _campiona(d['lap_p'], seg_xy)
-                attivo = dom_s & ~gro_s & (p_s < 1033.0) & (lapp_seg > -1.35e-09) & (tfp_s > 0.0) & (curv_s < 0.0) & (sc_s > soglia_score)
-                for i0, i1 in _estrai_sottosequenze(attivo, min_punti=11, gap_max=9):
-                    n_sotto += 1
-                    sub_xy = seg_xy[i0:i1]
-                    lung_m = float(np.sum(np.hypot(np.diff(sub_xy[:, 0]), np.diff(sub_xy[:, 1]))))
-                    if lung_m < 440000.0:
-                        continue
-                        nx_s = _campiona(d['nx'], sub_xy)
-                        ny_s = _campiona(d['ny'], sub_xy)
-                        u_s = _campiona(d['u_low_p'], sub_xy)
-                        v_s = _campiona(d['v_low_p'], sub_xy)
-                        lap_s = _campiona(d['lap_tau'], sub_xy)
-                        lapp_s = _campiona(d['lap_p'], sub_xy)
-                        p_sub = _campiona(mslp_p, sub_xy)
-                        vn_seq = u_s * nx_s + v_s * ny_s
-                        occ_seq = []
-                        for k, (px, py) in enumerate(sub_xy):
-                            vicino_min = any(((px - mx) ** 2 + (py - my) ** 2 <= 1450000.0 ** 2 for mx, my in minimi_xy))
-                            occ_seq.append(bool(vicino_min and p_sub[k] < 1014.0 and (lap_s[k] < -1.8e-12) and (lapp_s[k] > -1e-10)))
-                            etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.15, soglia_out=0.5)
-                            inizio = 0
-                            for k in range(1, len(sub_xy) + 1):
-                                if k == len(sub_xy) or etichette[k] != etichette[inizio]:
-                                    tratto = sub_xy[inizio:min(k + 1, len(sub_xy))]
-                                    tipo_tratto = etichette[inizio]
-                                    inizio = k
-                                    if len(tratto) < 7:
-                                        continue
-                                        l_t = float(np.sum(np.hypot(np.diff(tratto[:, 0]), np.diff(tratto[:, 1]))))
-                                        if l_t < 350000.0:
-                                            continue
-                                            fronti_grezzi.append((tipo_tratto, tratto))
-                                            fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=620000.0)
-                                            fronti = []
-                                            for tipo_tratto, tratto_xy in fronti_uniti:
-                                                tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=52.0, passo_km=20.0)
-                                                nx_a = _campiona(d['nx'], tratto_smooth)
-                                                ny_a = _campiona(d['ny'], tratto_smooth)
-                                                u_a = _campiona(d['u_low_p'], tratto_smooth)
-                                                v_a = _campiona(d['v_low_p'], tratto_smooth)
-                                                tratto_orientato = _orienta_simboli_piano_metrico(tratto_smooth, nx_a, ny_a, u_a, v_a, tipo_tratto)
-                                                fronti.append((tipo_tratto, tratto_orientato))
-                                                print(f'[INFO] Fronti v9 T+{ore:02d}h: contour={len(segmenti_raw)}, attivi={n_sotto}, grezzi={len(fronti_grezzi)}, finali={len(fronti)}', flush=True)
-                                                return fronti
 
+            nx_s = _campiona(d["nx"], sub_xy)
+            ny_s = _campiona(d["ny"], sub_xy)
+            u_s = _campiona(d["u_low_p"], sub_xy)
+            v_s = _campiona(d["v_low_p"], sub_xy)
+lap_s = _campiona(d["lap_tau"], sub_xy)
+lapp_s = _campiona(d["lap_p"], sub_xy)
+p_sub = _campiona(mslp_p, sub_xy)
+vn_seq = u_s * nx_s + v_s * ny_s
+occ_seq = []
+for k, (px, py) in enumerate(sub_xy):
+vicino_min = any(
+((px - mx) ** 2 + (py - my) ** 2) <= 1_450_000.0 ** 2 for mx, my in minimi_xy
+)
+occ_seq.append(
+bool(vicino_min and p_sub[k] < 1014.0 and lap_s[k] < -1.8e-12 and lapp_s[k] > -1.0e-10)
+)
+etichette = _classifica_con_isteresi(vn_seq, occ_seq, soglia_in=1.15, soglia_out=0.50)
+inizio = 0
+for k in range(1, len(sub_xy) + 1):
+if k == len(sub_xy) or etichette[k] != etichette[inizio]:
+tratto = sub_xy[inizio:min(k + 1, len(sub_xy))]
+tipo_tratto = etichette[inizio]
+inizio = k
+if len(tratto) < 7:
+continue
+l_t = float(np.sum(np.hypot(np.diff(tratto[:, 0]), np.diff(tratto[:, 1]))))
+if l_t < 350_000.0:
+continue
+fronti_grezzi.append((tipo_tratto, tratto))
+fronti_uniti = _unisci_segmenti_xy(fronti_grezzi, soglia_m=620_000.0)
+fronti = []
+for tipo_tratto, tratto_xy in fronti_uniti:
+tratto_smooth = _leviga_polilinea_xy(tratto_xy, smooth_km=52.0, passo_km=20.0)
+nx_a = _campiona(d["nx"], tratto_smooth)
+ny_a = _campiona(d["ny"], tratto_smooth)
+u_a = _campiona(d["u_low_p"], tratto_smooth)
+v_a = _campiona(d["v_low_p"], tratto_smooth)
+tratto_orientato = _orienta_simboli_piano_metrico(tratto_smooth, nx_a, ny_a, u_a, v_a, tipo_tratto)
+fronti.append((tipo_tratto, tratto_orientato))
+print(
+f"[INFO] Fronti v9 T+{ore:02d}h: contour={len(segmenti_raw)}, "
+f"attivi={n_sotto}, grezzi={len(fronti_grezzi)}, finali={len(fronti)}",
+flush=True,
+)
+return fronti
 def _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj):
-    finestra = max(23, int(round(11.5 / max(0.1, abs(lon[1] - lon[0])))))
-    if finestra % 2 == 0:
-        finestra += 1
-        min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1014.0)
-        max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1018.0)
-        for iy, ix in zip(*np.where(min_mask)):
-            x, y = (float(lon[ix]), float(lat[iy]))
-            if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
-                val = int(round(mslp_smooth[iy, ix]))
-                ax.text(x, y, f'B\n{val}', color='#b91c1c', fontsize=9.2, fontweight='bold', ha='center', va='center', zorder=8, bbox={'boxstyle': 'round,pad=0.14', 'facecolor': 'white', 'alpha': 0.82, 'edgecolor': 'none'}, **kw_proj)
-                for iy, ix in zip(*np.where(max_mask)):
-                    x, y = (float(lon[ix]), float(lat[iy]))
-                    if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
-                        val = int(round(mslp_smooth[iy, ix]))
-                        ax.text(x, y, f'A\n{val}', color='#1d4ed8', fontsize=9.2, fontweight='bold', ha='center', va='center', zorder=8, bbox={'boxstyle': 'round,pad=0.14', 'facecolor': 'white', 'alpha': 0.82, 'edgecolor': 'none'}, **kw_proj)
-
+finestra = max(23, int(round(11.5 / max(0.1, abs(lon[1] - lon[0])))))
+if finestra % 2 == 0:
+finestra += 1
+min_mask = (mslp_smooth == minimum_filter(mslp_smooth, size=finestra)) & (mslp_smooth < 1014.0)
+max_mask = (mslp_smooth == maximum_filter(mslp_smooth, size=finestra)) & (mslp_smooth > 1018.0)
+for iy, ix in zip(*np.where(min_mask)):
+x, y = float(lon[ix]), float(lat[iy])
+if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
+val = int(round(mslp_smooth[iy, ix]))
+ax.text(
+x, y, f"B\n{val}",
+color="#b91c1c", fontsize=9.2, fontweight="bold", ha="center", va="center", zorder=8,
+bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.82, "edgecolor": "none"},
+**kw_proj,
+)
+for iy, ix in zip(*np.where(max_mask)):
+x, y = float(lon[ix]), float(lat[iy])
+if DOMINIO_LON[0] + 1.5 <= x <= DOMINIO_LON[1] - 1.5 and DOMINIO_LAT[0] + 1.5 <= y <= DOMINIO_LAT[1] - 1.5:
+val = int(round(mslp_smooth[iy, ix]))
+ax.text(
+x, y, f"A\n{val}",
+color="#1d4ed8", fontsize=9.2, fontweight="bold", ha="center", va="center", zorder=8,
+bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.82, "edgecolor": "none"},
+**kw_proj,
+)
 def _elementi_legenda():
-    return [Line2D([0], [0], color='#0044cc', lw=2.3, label='Fronte freddo'), Line2D([0], [0], color='#dc2626', lw=2.3, label='Fronte caldo'), Line2D([0], [0], color='#e11d9f', lw=2.3, label='Fronte occluso'), Line2D([0], [0], color='#475569', lw=1.9, ls='-.', label='Fronte stazionario'), Line2D([0], [0], color='#1f2937', lw=1.0, label='Isobare MSLP (4 hPa)'), Line2D([0], [0], color='#1565c0', lw=1.8, ls='--', label='Isoterme 850 hPa (-30..-10 °C)'), Line2D([0], [0], color='#1b263b', lw=2.1, ls='--', label='Isoterma 0 °C (850 hPa)'), Line2D([0], [0], color='#ea580c', lw=1.8, ls='--', label='Isoterme 850 hPa (+10..+30 °C)')]
-
+return [
+Line2D([0], [0], color="#0044cc", lw=2.3, label="Fronte freddo"),
+Line2D([0], [0], color="#dc2626", lw=2.3, label="Fronte caldo"),
+Line2D([0], [0], color="#e11d9f", lw=2.3, label="Fronte occluso"),
+Line2D([0], [0], color="#475569", lw=1.9, ls="-.", label="Fronte stazionario"),
+Line2D([0], [0], color="#1f2937", lw=1.0, label="Isobare MSLP (4 hPa)"),
+Line2D([0], [0], color="#1565c0", lw=1.8, ls="--", label="Isoterme 850 hPa (-30..-10 °C)"),
+Line2D([0], [0], color="#1b263b", lw=2.1, ls="--", label="Isoterma 0 °C (850 hPa)"),
+Line2D([0], [0], color="#ea580c", lw=1.8, ls="--", label="Isoterme 850 hPa (+10..+30 °C)"),
+]
 def disegna_pannello(ax, lon, lat, campo, fronti, titolo, mostra_legenda=True):
-    trasformazione = ccrs.PlateCarree() if HAS_CARTOPY else None
-    kw_proj = {'transform': trasformazione} if HAS_CARTOPY else {}
-    if HAS_CARTOPY:
-        ax.set_extent([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]], crs=trasformazione)
-        ax.add_feature(cfeature.LAND.with_scale('50m'), facecolor='#b8c4a4', edgecolor='none', zorder=0)
-        ax.add_feature(cfeature.OCEAN.with_scale('50m'), facecolor='#6ea8cf', edgecolor='none', zorder=0)
-        ax.add_feature(cfeature.COASTLINE.with_scale('50m'), linewidth=0.65, edgecolor='#2f3e46', zorder=2)
-        ax.add_feature(cfeature.BORDERS.with_scale('50m'), linewidth=0.35, edgecolor='#495057', zorder=2)
-        gl = ax.gridlines(draw_labels=True, linewidth=0.35, color='#334155', alpha=0.35, linestyle=':')
-        gl.top_labels = False
-        gl.right_labels = False
-    else:
-        ax.set_xlim(DOMINIO_LON)
-        ax.set_ylim(DOMINIO_LAT)
-        ax.set_facecolor('#6ea8cf')
-        ax.grid(True, linewidth=0.35, color='#334155', alpha=0.35, linestyle=':')
-        ax.set_xlabel('Longitudine (°)')
-        ax.set_ylabel('Latitudine (°)')
-        scala_g = 0.5 / max(0.1, abs(lon[1] - lon[0]))
-        t_smooth = gaussian_filter(campo['T_850'], sigma=1.1 * scala_g)
-        for lv in ISOTERME_LIVELLI:
-            col = ISOTERME_COLORI[lv]
-            lw = 2.1 if lv == 0 else 1.65
-            cs_t = ax.contour(lon, lat, t_smooth, levels=[lv], colors=[col], linewidths=[lw], linestyles='--', alpha=0.95, zorder=3, **kw_proj)
-            etichetta_iso = f'+{lv}°C' if lv > 0 else f'{lv}°C'
-            ax.clabel(cs_t, fmt={lv: etichetta_iso}, fontsize=7.0, inline=True, inline_spacing=4)
-            mslp_smooth = gaussian_filter(campo['mslp'], sigma=1.4 * scala_g)
-            p_min = int(np.floor(np.nanmin(mslp_smooth) / 4.0) * 4) - 4
-            p_max = int(np.ceil(np.nanmax(mslp_smooth) / 4.0) * 4) + 4
-            livelli_p = np.arange(p_min, p_max + 1, 4)
-            cs_p = ax.contour(lon, lat, mslp_smooth, levels=livelli_p, colors='#1f2937', linewidths=0.92, linestyles='-', zorder=4, **kw_proj)
-            ax.clabel(cs_p, levels=livelli_p, fmt='%d', fontsize=6.6, inline=True, inline_spacing=3)
-            _disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj)
-            passo_lon = max(1, len(lon) // 34)
-            passo_lat = max(1, len(lat) // 22)
-            LON, LAT = np.meshgrid(lon, lat)
-            lon_b = LON[::passo_lat, ::passo_lon]
-            lat_b = LAT[::passo_lat, ::passo_lon]
-            dentro = (lon_b >= DOMINIO_LON[0] - 2.0) & (lon_b <= DOMINIO_LON[1] + 2.0) & (lat_b >= DOMINIO_LAT[0] - 2.0) & (lat_b <= DOMINIO_LAT[1] + 2.0)
-            u_kt = np.where(dentro, campo['u_10'][::passo_lat, ::passo_lon] * MS_TO_KNOTS, np.nan)
-            v_kt = np.where(dentro, campo['v_10'][::passo_lat, ::passo_lon] * MS_TO_KNOTS, np.nan)
-            barbs = ax.barbs(lon_b, lat_b, u_kt, v_kt, length=6.0, linewidth=1.15, barbcolor='#ffffff', flagcolor='#ffffff', sizes={'emptybarb': 0.14, 'spacing': 0.18, 'height': 0.48}, zorder=5, **kw_proj)
-            barbs.set_path_effects([pe.Stroke(linewidth=1.9, foreground='#1e293b', alpha=0.55), pe.Normal()])
-            for tipo, seg_xy in fronti:
-                if tipo == 'freddo':
-                    effetti = [ColdFront(size=5.0, spacing=2.2)] if HAS_METPY else None
-                    ax.plot(seg_xy[:, 0], seg_xy[:, 1], color='#0044cc', linewidth=2.0, path_effects=effetti, zorder=6)
-                elif tipo == 'caldo':
-                    effetti = [WarmFront(size=5.0, spacing=2.2)] if HAS_METPY else None
-                    ax.plot(seg_xy[:, 0], seg_xy[:, 1], color='#dc2626', linewidth=2.0, path_effects=effetti, zorder=6)
-                elif tipo == 'occluso':
-                    effetti = [OccludedFront(size=5.0, spacing=2.2)] if HAS_METPY else None
-                    ax.plot(seg_xy[:, 0], seg_xy[:, 1], color='#e11d9f', linewidth=2.0, path_effects=effetti, zorder=6)
-                else:
-                    effetti = [StationaryFront(size=4.6, spacing=2.2)] if HAS_METPY else None
-                    ax.plot(seg_xy[:, 0], seg_xy[:, 1], color='#475569', linewidth=1.7, path_effects=effetti, zorder=6)
-                    if mostra_legenda:
-                        ax.legend(handles=_elementi_legenda(), loc='lower left', fontsize=6.9, framealpha=0.92, ncol=2)
-                        ax.set_title(titolo, fontsize=10.2, fontweight='bold', pad=12)
-
-def genera_tre_mappe(cartella_output='mappe_fronti'):
-    out = Path(cartella_output)
-    out.mkdir(parents=True, exist_ok=True)
-    lon, lat, dati, run_dt, sorgente = scarica_dati_reali()
-    proiezione = ccrs.LambertConformal(central_longitude=-2.0, central_latitude=55.0, standard_parallels=(40.0, 68.0)) if HAS_CARTOPY else None
-    diagnostiche = costruisci_diagnostiche_temporali(lon, lat, dati, proiezione) if HAS_CARTOPY else {}
-    fronti_per_ora = {ore: rileva_linee_frontali_da_diag(diagnostiche[ore], ore) if HAS_CARTOPY else [] for ore, _ in SCADENZE}
-    run_str = run_dt.strftime('%d/%m/%Y %H:%M UTC')
-    for ore, etichetta in SCADENZE:
-        val_str = (run_dt + timedelta(hours=ore)).strftime('%d/%m/%Y %H:%M UTC')
-        titolo = f'{sorgente} | Emissione: {run_str} | Valida: {val_str} ({etichetta})'
-        fig, ax = plt.subplots(figsize=(12.4, 7.3), dpi=160, subplot_kw={'projection': proiezione} if HAS_CARTOPY else {})
-        disegna_pannello(ax, lon, lat, dati[ore], fronti_per_ora[ore], titolo, mostra_legenda=True)
-        fig.tight_layout()
-        fig.savefig(out / f'fronti_t{ore:02d}h.png', dpi=160)
-        plt.close(fig)
-        fig, assi = plt.subplots(1, 3, figsize=(22.8, 6.8), dpi=150, subplot_kw={'projection': proiezione} if HAS_CARTOPY else {})
-        for ax, (ore, etichetta) in zip(assi, SCADENZE):
-            val_str = (run_dt + timedelta(hours=ore)).strftime('%d/%m %H UTC')
-            disegna_pannello(ax, lon, lat, dati[ore], fronti_per_ora[ore], f'{etichetta} — Valida {val_str}', mostra_legenda=False)
-            fig.legend(handles=_elementi_legenda(), loc='lower center', ncol=4, fontsize=8.0, framealpha=0.92)
-            fig.suptitle(f'Fronti multi-livello v9 (Petterssen + continuità 6h), MSLP, vento 10 m e isoterme 850 hPa — {sorgente} (Emissione {run_str})', fontsize=12.5, fontweight='bold', y=0.98)
-            fig.tight_layout(rect=[0, 0.06, 1, 0.94])
-            fig.savefig(out / 'fronti_analisi_24h_48h.png', dpi=150)
-            plt.close(fig)
-            if __name__ == "__main__":
-    try:
-        genera_tre_mappe()
-    except Exception as exc:
-        print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
-        sys.exit(1)
+trasformazione = ccrs.PlateCarree() if HAS_CARTOPY else None
+kw_proj = {"transform": trasformazione} if HAS_CARTOPY else {}
+if HAS_CARTOPY:
+ax.set_extent([DOMINIO_LON[0], DOMINIO_LON[1], DOMINIO_LAT[0], DOMINIO_LAT[1]], crs=trasformazione)
+ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#b8c4a4", edgecolor="none", zorder=0)
+ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#6ea8cf", edgecolor="none", zorder=0)
+ax.add_feature(cfeature.COASTLINE.with_scale("50m"), linewidth=0.65, edgecolor="#2f3e46", zorder=2)
+ax.add_feature(cfeature.BORDERS.with_scale("50m"), linewidth=0.35, edgecolor="#495057", zorder=2)
+gl = ax.gridlines(draw_labels=True, linewidth=0.35, color="#334155", alpha=0.35, linestyle=":")
+gl.top_labels = False
+gl.right_labels = False
+else:
+ax.set_xlim(DOMINIO_LON)
+ax.set_ylim(DOMINIO_LAT)
+ax.set_facecolor("#6ea8cf")
+ax.grid(True, linewidth=0.35, color="#334155", alpha=0.35, linestyle=":")
+ax.set_xlabel("Longitudine (°)")
+ax.set_ylabel("Latitudine (°)")
+scala_g = 0.5 / max(0.1, abs(lon[1] - lon[0]))
+t_smooth = gaussian_filter(campo["T_850"], sigma=1.1 * scala_g)
+for lv in ISOTERME_LIVELLI:
+col = ISOTERME_COLORI[lv]
+lw = 2.1 if lv == 0 else 1.65
+cs_t = ax.contour(
+lon, lat, t_smooth,
+levels=[lv], colors=[col], linewidths=[lw],
+linestyles="--", alpha=0.95, zorder=3, **kw_proj,
+)
+etichetta_iso = f"+{lv}°C" if lv > 0 else f"{lv}°C"
+ax.clabel(cs
+_t, fmt={lv: etichetta_iso}, fontsize=7.0, inline=True, inline_spacing=4)
+mslp_smooth = gaussian_filter(campo["mslp"], sigma=1.4 * scala_g)
+p_min = int(np.floor(np.nanmin(mslp_smooth) / 4.0) * 4) - 4
+p_max = int(np.ceil(np.nanmax(mslp_smooth) / 4.0) * 4) + 4
+livelli_p = np.arange(p_min, p_max + 1, 4)
+cs_p = ax.contour(
+lon, lat, mslp_smooth, levels=livelli_p, colors="#1f2937",
+linewidths=0.92, linestyles="-", zorder=4, **kw_proj,
+)
+ax.clabel(cs_p, levels=livelli_p, fmt="%d", fontsize=6.6, inline=True, inline_spacing=3)
+_disegna_centri_barici(ax, lon, lat, mslp_smooth, kw_proj)
+passo_lon = max(1, len(lon) // 34)
+passo_lat = max(1, len(lat) // 22)
+LON, LAT = np.meshgrid(lon, lat)
+lon_b = LON[::passo_lat, ::passo_lon]
+lat_b = LAT[::passo_lat, ::passo_lon]
+dentro = (
+(lon_b >= DOMINIO_LON[0] - 2.0)
+& (lon_b <= DOMINIO_LON[1] + 2.0)
+& (lat_b >= DOMINIO_LAT[0] - 2.0)
+& (lat_b <= DOMINIO_LAT[1] + 2.0)
+)
+u_kt = np.where(dentro, campo["u_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS, np.nan)
+v_kt = np.where(dentro, campo["v_10"][::passo_lat, ::passo_lon] * MS_TO_KNOTS, np.nan)
+barbs = ax.barbs(
+lon_b, lat_b, u_kt, v_kt,
+length=6.0, linewidth=1.15, barbcolor="#ffffff", flagcolor="#ffffff",
+sizes={"emptybarb": 0.14, "spacing": 0.18, "height": 0.48},
+zorder=5, **kw_proj,
+)
+barbs.set_path_effects([pe.Stroke(linewidth=1.9, foreground="#1e293b", alpha=0.55), pe.Normal()])
+for tipo, seg_xy in fronti:
+if tipo == "freddo":
+effetti = [ColdFront(size=5.0, spacing=2.2)] if HAS_METPY else None
+ax.plot(seg_xy[:, 0], seg_xy[:, 1], color="#0044cc", linewidth=2.0, path_effects=effetti, zorder=6)
+elif tipo == "caldo":
+effetti = [WarmFront(size=5.0, spacing=2.2)] if HAS_METPY else None
+ax.plot(seg_xy[:, 0], seg_xy[:, 1], color="#dc2626", linewidth=2.0, path_effects=effetti, zorder=6)
+elif tipo == "occluso":
+effetti = [OccludedFront(size=5.0, spacing=2.2)] if HAS_METPY else None
+ax.plot(seg_xy[:, 0], seg_xy[:, 1], color="#e11d9f", linewidth=2.0, path_effects=effetti, zorder=6)
+else:
+effetti = [StationaryFront(size=4.6, spacing=2.2)] if HAS_METPY else None
+ax.plot(seg_xy[:, 0], seg_xy[:, 1], color="#475569", linewidth=1.7, path_effects=effetti, zorder=6)
+if mostra_legenda:
+ax.legend(handles=_elementi_legenda(), loc="lower left", fontsize=6.9, framealpha=0.92, ncol=2)
+ax.set_title(titolo, fontsize=10.2, fontweight="bold", pad=12)
+def genera_tre_mappe(cartella_output="mappe_fronti"):
+out = Path(cartella_output)
+out.mkdir(parents=True, exist_ok=True)
+lon, lat, dati, run_dt, sorgente = scarica_dati_reali()
+proiezione = (
+ccrs.LambertConformal(
+central_longitude=-2.0,
+central_latitude=55.0,
+standard_parallels=(40.0, 68.0),
+)
+if HAS_CARTOPY
+else None
+)
+diagnostiche = costruisci_diagnostiche_temporali(lon, lat, dati, proiezione) if HAS_CARTOPY else {}
+fronti_per_ora = {
+ore: (rileva_linee_frontali_da_diag(diagnostiche[ore], ore) if HAS_CARTOPY else [])
+for ore, _ in SCADENZE
+}
+run_str = run_dt.strftime("%d/%m/%Y %H:%M UTC")
+for ore, etichetta in SCADENZE:
+val_str = (run_dt + timedelta(hours=ore)).strftime("%d/%m/%Y %H:%M UTC")
+titolo = f"{sorgente} | Emissione: {run_str} | Valida: {val_str} ({etichetta})"
+fig, ax = plt.subplots(
+figsize=(12.4, 7.3),
+dpi=160,
+subplot_kw={"projection": proiezione} if HAS_CARTOPY else {},
+)
+disegna_pannello(ax, lon, lat, dati[ore], fronti_per_ora[ore], titolo, mostra_legenda=True)
+fig.tight_layout()
+fig.savefig(out / f"fronti_t{ore:02d}h.png", dpi=160)
+plt.close(fig)
+fig, assi = plt.subplots(
+1, 3,
+figsize=(22.8, 6.8),
+dpi=150,
+subplot_kw={"projection": proiezione} if HAS_CARTOPY else {},
+)
+for ax, (ore, etichetta) in zip(assi, SCADENZE):
+val_str = (run_dt + timedelta(hours=ore)).strftime("%d/%m %H UTC")
+disegna_pannello(
+ax, lon, lat, dati[ore], fronti_per_ora[ore],
+f"{etichetta} — Valida {val_str}",
+mostra_legenda=False,
+)
+fig.legend(handles=_elementi_legenda(), loc="lower center", ncol=4, fontsize=8.0, framealpha=0.92)
+fig.suptitle(
+f"Fronti multi-livello v9 (Petterssen + continuità 6h), MSLP, vento 10 m e isoterme 850 hPa "
+f"— {sorgente} (Emissione {run_str})",
+fontsize=12.5,
+fontweight="bold",
+y=0.98,
+)
+fig.tight_layout(rect=[0, 0.06, 1, 0.94])
+fig.savefig(out / "fronti_analisi_24h_48h.png", dpi=150)
+plt.close(fig)
+if name == "main":
+try:
+genera_tre_mappe()
+except Exception as exc:
+print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
+sys.exit(1)
 
 
 
