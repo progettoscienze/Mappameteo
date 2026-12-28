@@ -132,7 +132,10 @@ jobs:
                       idx = e.lineno - 1
                       ch = e.msg[-2]
                       out[idx] = out[idx].replace(ch, "", 1)
-                  else:
+                  elif "expected 'except' or 'finally'" in e.msg and e.lineno:
+                      idx = e.lineno - 1
+                      out.insert(idx, "except ImportError:\n    pass")
+
                       print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
                       break
 
