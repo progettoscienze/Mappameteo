@@ -709,12 +709,13 @@ def genera_tre_mappe(cartella_output='mappe_fronti'):
             fig.tight_layout(rect=[0, 0.06, 1, 0.94])
             fig.savefig(out / 'fronti_analisi_24h_48h.png', dpi=150)
             plt.close(fig)
-            if __name__ == '__main__':
-                try:
-                    genera_tre_mappe()
-                except Exception as exc:
-                    print(f'[ERRORE FATALE] {exc}', file=sys.stderr)
-                    sys.exit(1)
+            if __name__ == "__main__":
+    try:
+        genera_tre_mappe()
+    except Exception as exc:
+        print(f"[ERRORE FATALE] {exc}", file=sys.stderr)
+        sys.exit(1)
+
 
 
 
