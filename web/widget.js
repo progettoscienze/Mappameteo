@@ -1,12 +1,10 @@
 (function () {
   var root = document.getElementById("mm-meteo-app");
   if (!root) return;
-
-  var base = "https://githubusercontent.com";
+  var base = "https://" + ["raw", "githubusercontent", "com"].join(".") + "/progettoscienze/Mappameteo/main";
   var area = "italia";
   var rows = new Array();
   var picked = "";
-
   var img = document.getElementById("mm-map-img");
   var tbody = document.getElementById("mm-tbody");
   var status = document.getElementById("mm-status");
