@@ -103,9 +103,12 @@ jobs:
                   elif ch in ")]}":
                       paren_depth = max(0, paren_depth - 1)
 
-          p.write_text("\n".join(out) + "\n", encoding="utf-8")
+              p.write_text("\n".join(out) + "\n", encoding="utf-8")
+          for idx in range(889, min(910, len(out))):
+              print(f"{idx+1:4d}: {out[idx]!r}")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
