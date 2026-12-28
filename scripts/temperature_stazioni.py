@@ -7,6 +7,7 @@ import urllib.request
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
 import meteostat as ms
 import numpy as np
 import pandas as pd
