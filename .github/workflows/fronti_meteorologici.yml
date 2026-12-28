@@ -59,6 +59,10 @@ jobs:
           prev_ind = 0
           prev_colon = False
           paren_depth = 0
+          testo = testo.replace(
+              "ds_liv[lev] = cfgrib.open_dataset(",
+              "ds_liv[lev] = _normalizza_ds(\n        cfgrib.open_dataset(",
+          )
           for raw in testo.splitlines():
               exp = raw.expandtabs(4)
               s = exp.strip()
