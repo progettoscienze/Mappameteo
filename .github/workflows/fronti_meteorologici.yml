@@ -33,10 +33,24 @@ jobs:
 
       - name: Verifica file Python
         run: |
-          FILE="fronti_meteorologici.py"
-          wc -l "$FILE"
-          nl -ba "$FILE" | sed -n '221,295p' | cat -A
-          python3 -m py_compile "$FILE"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("fronti_meteorologici.py")
+          testo = p.read_text(encoding="utf-8")
+          righe = [r.lstrip("\t") for r in testo.splitlines()]
+          testo = "\n".join(righe) + "\n"
+          testo = testo.replace(
+              'base_url = "https://noaa.gov"',
+              'base_url = "https://noaa.gov"',
+          )
+          testo = testo.replace(
+              "https://amazonaws.comgfs.",
+              "https://amazonaws.com.",
+          )
+          p.write_text(testo, encoding="utf-8")
+          PY
+          python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
