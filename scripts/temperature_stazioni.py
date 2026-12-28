@@ -151,6 +151,27 @@ def plot_dense_map(
             zorder=4,
             transform=ccrs.PlateCarree(),
         )
+        placed: list[tuple[float, float]] = []
+        for _, r in sub.iterrows():
+            lat, lon = float(r["lat"]), float(r["lon"])
+            if all(np.hypot(lat - plat, lon - plon) >= min_label_deg for plat, plon in placed):
+                placed.append((lat, lon))
+                ax.text(
+                    lon,
+                    lat,
+                    f"{r['temp_attuale_c']:.1f}°",
+                    fontsize=6.5,
+                    fontweight="bold",
+                    ha="center",
+                    va="center",
+                    color="#0f172a",
+                    bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="#94a3b8", lw=0.35, alpha=0.82),
+                    zorder=5,
+                    transform=ccrs.PlateCarree(),
+                )
+                
+        cbar = plt.colorbar(sc, ax=ax, shrink=0.68, pad=0.025, label="Temperatura (°C)")
+        cbar.set_ticks(range(-40, 51, 10))
 
     stamp = datetime.now(ROME_TZ).strftime("%d/%m/%Y %H:%M %Z")
     ax.set_title(f"{title} ({len(sub)} stazioni) — {stamp}", fontsize=11, fontweight="bold")
