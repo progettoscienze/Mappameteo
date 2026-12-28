@@ -297,16 +297,30 @@ def scarica_dati_reali():
         except Exception as exc:
             errori.append(f'{nome}: {exc}')
             print(f'[WARN] Fallita sorgente primaria {nome}: {exc}', flush=True)
-            if modello_primario is None:
-                raise RuntimeError('Impossibile scaricare dati reali da tutte le sorgenti -> ' + ' | '.join(errori))
-                lon_gfs, lat_gfs, dati_gfs, run_dt, etichetta_gfs = modello_primario
-                try:
-                    lon_icon, lat_icon, dati_icon, _, _ = _scarica_open_meteo_modello('dwd-icon', 'DWD ICON', passo_lon=3.0, passo_lat=2.4, run_riferimento=run_dt)
-                    dati_fusi = fondi_modelli_gfs_icon(lon_gfs, lat_gfs, dati_gfs, lon_icon, lat_icon, dati_icon)
-                    return (lon_gfs, lat_gfs, dati_fusi, run_dt, f'Multi-modello {etichetta_gfs} + DWD ICON')
-                except Exception as exc:
-                    print(f'[WARN] DWD ICON non disponibile ({exc}); proseguo con il solo {etichetta_gfs}.', flush=True)
-                    return (lon_gfs, lat_gfs, dati_gfs, run_dt, etichetta_gfs)
+    if modello_primario is None:
+        raise RuntimeError(
+            "Impossibile scaricare dati reali da tutte le sorgenti -> " + " | ".join(errori)
+        )
+
+    lon_gfs, lat_gfs, dati_gfs, run_dt, etichetta_gfs = modello_primario
+    try:
+        lon_icon, lat_icon, dati_icon, _, _ = _scarica_open_meteo_modello(
+            "dwd-icon",
+            "DWD ICON",
+            passo_lon=3.0,
+            passo_lat=2.4,
+            run_riferimento=run_dt,
+        )
+        dati_fusi = fondi_modelli_gfs_icon(
+            lon_gfs, lat_gfs, dati_gfs, lon_icon, lat_icon, dati_icon
+        )
+        return (lon_gfs, lat_gfs, dati_fusi, run_dt, f"Multi-modello {etichetta_gfs} + DWD ICON")
+    except Exception as exc:
+        print(
+            f"[WARN] DWD ICON non disponibile ({exc}); proseguo con il solo {etichetta_gfs}.",
+            flush=True,
+        )
+        return (lon_gfs, lat_gfs, dati_gfs, run_dt, etichetta_gfs)
 
 def calcola_theta_e_livello(T_c, RH_pct, pressione_hpa):
     if HAS_METPY:
