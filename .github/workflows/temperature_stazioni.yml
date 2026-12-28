@@ -1,0 +1,45 @@
+name: Temperature Stazioni IT ed EU
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: temperature-stazioni
+  cancel-in-progress: false
+
+jobs:
+  aggiorna-temperature:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installa dipendenze
+        run: pip install meteostat pandas matplotlib cartopy tzdata
+
+      - name: Genera mappe e aggiorna archivio
+        env:
+          PYTHONPATH: .
+        run: python scripts/temperature_stazioni.py
+
+      - name: Salva mappe e CSV nel repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git add output/italia_temp.png output/europa_temp.png archivio/estremi_giornalieri.csv
+          if git diff --cached --quiet; then
+            echo "Nessun nuovo dato da salvare."
+            exit 0
+          fi
+          git commit -m "Aggiorna mappe temperature e archivio giornaliero"
+          git push
