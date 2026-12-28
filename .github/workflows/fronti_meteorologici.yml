@@ -35,8 +35,9 @@ jobs:
         run: |
           FILE="fronti_meteorologici.py"
           wc -l "$FILE"
-          grep -n "def scarica_gfs_aws_s3" "$FILE"
+          nl -ba "$FILE" | sed -n '221,295p' | cat -A
           python3 -m py_compile "$FILE"
+
 
 
 
