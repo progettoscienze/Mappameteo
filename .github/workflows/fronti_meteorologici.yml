@@ -121,8 +121,21 @@ jobs:
 
 
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
-          for idx in range(158, min(176, len(out))):
-              print(f"{idx+1:4d}: {out[idx]!r}")
+          import ast
+          for _ in range(40):
+              src = "\n".join(out) + "\n"
+              try:
+                  ast.parse(src)
+                  break
+              except SyntaxError as e:
+                  if e.msg == "unmatched ')'" and e.lineno:
+                      idx = e.lineno - 1
+                      print(f"Rimossa ')' spaiata a riga {e.lineno}: {out[idx].strip()}")
+                      out[idx] = out[idx].replace(")", "", 1)
+                  else:
+                      print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
+                      break
+          p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
 
