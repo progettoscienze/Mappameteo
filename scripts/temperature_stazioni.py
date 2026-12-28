@@ -62,14 +62,16 @@ def fetch_temperatures_for_stations(stations_df: pd.DataFrame, batch_size: int =
         chunk = records[i : i + batch_size]
         lats = ",".join(f"{r['latitude']:.4f}" for r in chunk)
         lons = ",".join(f"{r['longitude']:.4f}" for r in chunk)
+        host_api = ".".join(["api", "open-meteo", "com"])
         url = (
-            "https://open-meteo.com"
+            f"https://{host_api}/v1/forecast"
             f"?latitude={lats}&longitude={lons}"
             "&current=temperature_2m"
             "&daily=temperature_2m_min,temperature_2m_max"
             "&forecast_days=1"
             "&timezone=Europe%2FRome"
         )
+
         req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-GitHubActions/1.0"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
