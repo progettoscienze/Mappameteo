@@ -59,12 +59,9 @@ jobs:
           prev_ind = 0
           prev_colon = False
           paren_depth = 0
-          if "ds_liv[lev] = _normalizza_ds(" not in testo:
-              testo = testo.replace(
-                  "cfgrib.open_dataset(",
-                  "ds_liv[lev] = _normalizza_ds(\n        cfgrib.open_dataset(",
-                  1,
-              )
+          import re
+          testo = re.sub(r"(for lev in LIVELLI_COMPLETI:\s*\n\s*)cfgrib\.open_dataset\(", r"\1ds_liv[lev] = _normalizza_ds(\ncfgrib.open_dataset(", testo, count=1)
+
 
           for raw in testo.splitlines():
               exp = raw.expandtabs(4)
