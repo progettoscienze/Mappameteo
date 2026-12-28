@@ -97,12 +97,13 @@ jobs:
                       ind = stack[-1][1] + 4 if stack else 0
 
 
-              out.append(" " * ind + s)
-                   prev_ind = ind
-                   code = s.split("#", 1)[0].rstrip()
-                   prev_colon = code.endswith(":") and prima in BLOCCHI
-                   if prev_colon:
-                       stack.append((prima, ind))
+                      out.append(" " * ind + s)
+                  prev_ind = ind
+                  code = s.split("#", 1)[0].rstrip()
+                  prev_colon = code.endswith(":") and prima in BLOCCHI
+                  if prev_colon:
+                      stack.append((prima, ind))
+
 
               for ch in s.split("#", 1)[0]:
                   if ch in "([{":
