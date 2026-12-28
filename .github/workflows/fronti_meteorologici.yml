@@ -40,7 +40,7 @@ jobs:
           testo = p.read_text(encoding="utf-8")
 
           url_nomads = "https://" + "nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
-          url_aws = "https://" + "https://amazonaws.com."
+          url_aws = "https://" + "noaa-gfs-bdp-pds" + "about:sanitized."
           for vecchio in (
               "https://https://amazonaws.com.",
               "https://amazonaws.comgfs.",
@@ -49,6 +49,10 @@ jobs:
               testo = testo.replace(vecchio, url_aws)
           testo = testo.replace('base_url = "https://noaa.gov"', f'base_url = "{url_nomads}"')
 
+          BLOCCHI = (
+              "def", "class", "if", "elif", "else",
+              "for", "while", "try", "except", "finally", "with",
+          )
           out = []
           stack = []
           prev_ind = 0
@@ -64,6 +68,7 @@ jobs:
                   out.append(" " * (prev_ind + 4) + s)
               else:
                   raw_ind = len(exp) - len(exp.lstrip(" "))
+                  prima = s.split("(", 1)[0].split(":", 1)[0].split()[0]
                   if s.startswith(("except ", "except:", "finally:")):
                       while stack and stack[-1][0] != "try":
                           stack.pop()
@@ -85,10 +90,9 @@ jobs:
                   out.append(" " * ind + s)
                   prev_ind = ind
                   code = s.split("#", 1)[0].rstrip()
-                  prev_colon = code.endswith(":")
+                  prev_colon = code.endswith(":") and prima in BLOCCHI
                   if prev_colon:
-                      parola = code.split(":", 1)[0].split()[0]
-                      stack.append((parola, ind))
+                      stack.append((prima, ind))
 
               for ch in s.split("#", 1)[0]:
                   if ch in "([{":
@@ -99,6 +103,7 @@ jobs:
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
+
 
 
 
