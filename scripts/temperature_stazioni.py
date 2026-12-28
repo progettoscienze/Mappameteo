@@ -211,10 +211,10 @@ def update_archive(df: pd.DataFrame) -> None:
 
 def main() -> None:
     it_extent = [6.0, 19.0, 36.2, 47.4]
-    eu_extent = [-11.0, 32.0, 35.0, 62.5]
+    eu_extent = [-11.0, 42.0, 35.0, 62.5]
 
-    it_stations = select_station_grid(it_extent, step_deg=0.45, max_stations=220)
-    eu_stations = select_station_grid(eu_extent, step_deg=1.4, max_stations=260)
+    it_stations = select_station_grid(it_extent, step_deg=0.45, max_stations=450)
+    eu_stations = select_station_grid(eu_extent, step_deg=2.2, max_stations=650)
     all_stations = (
         pd.concat([it_stations, eu_stations], ignore_index=True)
         .drop_duplicates(subset=["id"])
