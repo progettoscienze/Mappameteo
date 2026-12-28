@@ -41,6 +41,7 @@ jobs:
 
           url_nomads = "https://" + "nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
           url_aws = "https://" + "noaa-gfs-bdp-pds" + "about:sanitized."
+
           for vecchio in (
               "https://https://amazonaws.com.",
               "https://amazonaws.comgfs.",
@@ -68,11 +69,13 @@ jobs:
                   out.append(" " * (prev_ind + 4) + s)
               else:
                   raw_ind = len(exp) - len(exp.lstrip(" "))
-                  prima = s.split("(", 1)[0].split(":", 1)[0].split()[0]
+                  parti = s.split("(", 1)[0].split(":", 1)[0].split()
+                  prima = parti[0] if parti else ""
                   if s.startswith(("except ", "except:", "finally:")):
                       while stack and stack[-1][0] != "try":
                           stack.pop()
                       ind = stack[-1][1] if stack else 0
+
                   elif s.startswith(("elif ", "else:")):
                       while stack and stack[-1][0] not in ("if", "elif", "for", "while", "try"):
                           stack.pop()
