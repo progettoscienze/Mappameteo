@@ -33,12 +33,11 @@ jobs:
 
       - name: Verifica file Python
         run: |
-          ls -la *.py
-          FILE=$(ls -1 *.py | head -n 1)
-          echo "Controllo: $FILE"
+          FILE="fronti_meteorologici.py"
           wc -l "$FILE"
           grep -n "def scarica_gfs_aws_s3" "$FILE"
           python3 -m py_compile "$FILE"
+
 
 
 
