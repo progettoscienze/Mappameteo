@@ -313,10 +313,10 @@ def fondi_modelli_gfs_icon(lon_gfs, lat_gfs, dati_gfs, lon_icon, lat_icon, dati_
                 interp = RegularGridInterpolator((lat_icon, lon_icon), dati_icon[ore][k], method='linear', bounds_error=False, fill_value=np.nan)
                 arr_i = interp(punti_g).reshape(LON_G.shape)
                 campo_out[k] = np.where(np.isnan(arr_i), arr_g, peso_gfs * arr_g + peso_icon * arr_i)
-            else:
+                        else:
                 campo_out[k] = arr_g.copy()
-                dati_fusi[ore] = campo_out
-                return dati_fusi
+        dati_fusi[ore] = campo_out
+    return dati_fusi
 
 def scarica_dati_reali():
     errori = []
