@@ -148,7 +148,10 @@ def scarica_gfs_aws_s3(cartella_cache='cache_gfs_v9'):
                 fhr = f'{ore:03d}'
                 file_grib = cache / f'aws_gfs_v9_{ymd}_{hh}_f{fhr}.grib2'
                 if not file_grib.exists() or file_grib.stat().st_size < 400000:
-                    base_obj = f'https://amazonaws.comgfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fhr}'
+                    base_obj = (
+    f"https://amazonaws.com"
+    f"gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fhr}"
+)
                     req_idx = Request(f'{base_obj}.idx', headers={'User-Agent': 'Mozilla/5.0 Mappameteo'})
                     with urlopen(req_idx, timeout=30) as resp:
                         testo_idx = resp.read().decode('utf-8', errors='ignore')
