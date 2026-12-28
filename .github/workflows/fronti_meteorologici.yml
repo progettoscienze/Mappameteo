@@ -134,7 +134,9 @@ jobs:
                       out[idx] = out[idx].replace(ch, "", 1)
                   elif "expected 'except' or 'finally'" in e.msg and e.lineno:
                       idx = e.lineno - 1
-                      out[idx:idx] = ["except ImportError:", "    pass"]
+                      ind_c = 4 if any(l == "    try:" for l in out[:idx]) and out[idx - 1] != "    pass" else 0
+                      out[idx:idx] = [" " * ind_c + "except ImportError:", " " * (ind_c + 4) + "pass"]
+
 
 
                       print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
