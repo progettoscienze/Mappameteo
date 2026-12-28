@@ -114,10 +114,11 @@ jobs:
                       paren_depth += 1
                   elif ch in ")]}":
                       paren_depth = max(0, paren_depth - 1)
-          out = [x.replace("cfgrib.open_dataset(", "ds_liv[lev] = _normalizza_ds(cfgrib.open_dataset(") if i > 0 and "for lev in LIVELLI_COMPLETI:" in out[i - 1] and "_normalizza_ds" not in x else x for i, x in enumerate(out)]
+                  out = [x.replace("cfgrib.open_dataset(", ("ds_liv[lev]" if "for lev" in out[i - 1] else ("ds_atm" if "ds_atm" not in "".join(out[max(0, i - 3):i + 5]) else "ds_sfc")) + " = _normalizza_ds(cfgrib.open_dataset(") if i > 0 and x.strip().startswith("cfgrib.open_dataset(") and "_normalizza_ds(" not in out[i - 1] else x for i, x in enumerate(out)]
+
 
           p.write_text("\n".join(out) + "\n", encoding="utf-8")
-          for idx in range(118, min(135, len(out))):
+          for idx in range(158, min(176, len(out))):
               print(f"{idx+1:4d}: {out[idx]!r}")
           PY
           python3 -m py_compile "fronti_meteorologici.py"
