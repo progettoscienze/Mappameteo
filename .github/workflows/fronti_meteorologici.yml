@@ -33,118 +33,22 @@ jobs:
 
       - name: Verifica file Python
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("fronti_meteorologici.py")
-          testo = p.read_text(encoding="utf-8")
-
-          url_nomads = "https://" + "nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p50.pl"
-          url_aws = "https://" + "noaa-gfs-bdp-pds" + "about:sanitized."
-
-          for vecchio in (
-              "https://https://amazonaws.com.",
-              "https://amazonaws.comgfs.",
-              "https://amazonaws.com.",
-          ):
-              testo = testo.replace(vecchio, url_aws)
-          testo = testo.replace('base_url = "https://noaa.gov"', f'base_url = "{url_nomads}"')
-
-          BLOCCHI = (
-              "def", "class", "if", "elif", "else",
-              "for", "while", "try", "except", "finally", "with",
-          )
-          out = []
-          stack = []
-          prev_ind = 0
-          prev_colon = False
-          paren_depth = 0
-          import re
-          testo = re.sub(r"(for lev in LIVELLI_COMPLETI:\s*\n\s*)cfgrib\.open_dataset\(", r"\1ds_liv[lev] = _normalizza_ds(\ncfgrib.open_dataset(", testo, count=1)
-
-
-          for raw in testo.splitlines():
-              exp = raw.expandtabs(4)
-              s = exp.strip()
-              if not s:
-                  out.append("")
-                  continue
-              if s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
-                  paren_depth = 0
-                  stack.clear()
-                  out.append(s)
-                  prev_ind = 0
-                  prev_colon = True
-                  stack.append((s.split("(", 1)[0].split()[0], 0))
-              elif paren_depth > 0:
-                  out.append(" " * (prev_ind + 4) + s)
-              else:
-
-                  raw_ind = len(exp) - len(exp.lstrip(" "))
-                  parti = s.split("(", 1)[0].split(":", 1)[0].split()
-                  prima = parti[0] if parti else ""
-                  if s.startswith(("except ", "except:", "finally:")):
-                      while stack and stack[-1][0] != "try":
-                          stack.pop()
-                      ind = stack[-1][1] if stack else 0
-
-                  elif s.startswith(("elif ", "else:")):
-                      while stack and stack[-1][0] not in ("if", "elif", "for", "while", "try"):
-                          stack.pop()
-                      ind = stack[-1][1] if stack else 0
-                  elif s.startswith(("def ", "class ", 'if __name__ == "__main__":')):
-                      stack.clear()
-                      ind = 0
-                  elif prev_colon:
-                      ind = prev_ind + 4
-                  else:
-                      ind = stack[-1][1] + 4 if stack else 0
-
-
-                      out.append(" " * ind + s)
-                  prev_ind = ind
-                  code = s.split("#", 1)[0].rstrip()
-                  prev_colon = code.endswith(":") and prima in BLOCCHI
-                  if prev_colon:
-                      stack.append((prima, ind))
-
-
-          for ch in s.split("#", 1)[0]:
-                  if ch in "([{":
-                      paren_depth += 1
-                  elif ch in ")]}":
-                      paren_depth = max(0, paren_depth - 1)
-          out = [x.replace("cfgrib.open_dataset(", "ds_liv[lev] = _normalizza_ds(cfgrib.open_dataset(", 1) if i > 0 and "for lev in LIVELLI_COMPLETI:" in out[i - 1] and "_normalizza_ds(" not in x else x for i, x in enumerate(out)]
-          out = [x.replace("cfgrib.open_dataset(", "ds_atm = _normalizza_ds(cfgrib.open_dataset(", 1) if "atmosphereSingleLayer" in x and "_normalizza_ds(" not in x else x for x in out]
-          out = [x.replace("cfgrib.open_dataset(", "ds_sfc = _normalizza_ds(cfgrib.open_dataset(", 1) if '"surface"' in x and "_normalizza_ds(" not in x else x for x in out]
-
-
-
-          p.write_text("\n".join(out) + "\n", encoding="utf-8")
-          import ast
-          for _ in range(40):
-              src = "\n".join(out) + "\n"
-              try:
-                  ast.parse(src)
-                  break
-              except SyntaxError as e:
-                  if e.msg in ("unmatched ')'", "unmatched ']'", "unmatched '}'") and e.lineno:
-                      idx = e.lineno - 1
-                      ch = e.msg[-2]
-                      out[idx] = out[idx].replace(ch, "", 1)
-                  elif "expected 'except' or 'finally'" in e.msg and e.lineno:
-                      idx = e.lineno - 1
-                      ind_c = 4 if any(l == "    try:" for l in out[:idx]) and out[idx - 1] != "    pass" else 0
-                      out[idx:idx] = [" " * ind_c + "except ImportError:", " " * (ind_c + 4) + "pass"]
-
-
-
-                      print(f"Errore residuo riga {e.lineno}: {e.msg} -> {out[e.lineno - 1]!r}")
-                      break
-
-          p.write_text("\n".join(out) + "\n", encoding="utf-8")
-          PY
           python3 -m py_compile "fronti_meteorologici.py"
+
+      - name: Esegui script fronti (solo dati reali)
+        run: |
+          python -u "fronti_meteorologici.py"
+
+      - name: Salva le mappe generate nel repository
+        run: |
+          git config user.name "github-actions[bot]"
+          DOMINIO="users.noreply.""github.com"
+          git config user.email "41898282+github-actions[bot]@${DOMINIO}"
+          git add mappe_fronti
+          git diff --cached --quiet || git commit -m "Aggiorna mappe fronti meteorologici"
+          git push
+
+
 
 
 
