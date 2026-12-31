@@ -1,0 +1,30 @@
+name: Aggiorna anomalie termiche
+
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-anomalie:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy scipy requests matplotlib cartopy
+      - run: python scripts/anomalie_termiche.py
+      - name: Commit output e archivio
+        run: |
+          git config user.name "actions-user"
+          git config user.email "actions-user@https://github.com"
+          git add archivio/anomalie output/anomalie
+          if ! git diff --cached --quiet; then
+            git commit -m "Aggiorna mappe anomalie termiche $(date -u +%Y-%m-%d)"
+            git pull --rebase origin main
+            git push
+          fi
