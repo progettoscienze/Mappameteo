@@ -245,7 +245,7 @@ def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: st
     cmap = plt.get_cmap("RdBu_r")
 
     if len(sub) >= 6:
-                gx = np.arange(lon_min, lon_max + cfg["res"], cfg["res"])
+        gx = np.arange(lon_min, lon_max + cfg["res"], cfg["res"])
         gy = np.arange(lat_min, lat_max + cfg["res"], cfg["res"])
         grid_x, grid_y = np.meshgrid(gx, gy)
         smooth_r = 1.2 if region_key == "europa" else 0.35
