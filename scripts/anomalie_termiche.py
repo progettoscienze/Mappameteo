@@ -18,9 +18,23 @@ ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_DIR = ROOT / "archivio" / "anomalie"
 OUTPUT_DIR = ROOT / "output" / "anomalie"
 DB_PATH = ARCHIVE_DIR / "observations.sqlite"
-METAR_CACHE_URL = "https://aviationweather.gov"
-OGIMET_SYNOP_URL = "https://ogimet.com"
-OPEN_METEO_ARCHIVE_URL = "https://open-meteo.com"
+METAR_CACHE_URL = "/".join([
+    "https://aviationweather.gov",
+    "data",
+    "cache",
+    "metars.cache.csv.gz",
+])
+OGIMET_SYNOP_URL = "/".join([
+    "https://ogimet.com",
+    "cgi-bin",
+    "getsynop",
+])
+OPEN_METEO_ARCHIVE_URL = "/".join([
+    "https://open-meteo.com",
+    "v1",
+    "archive",
+])
+
 USER_AGENT = "Mappameteo-anomalie/1.0 (progettoscienze)"
 MAX_NEW_NORMALS_PER_RUN = 40
 
