@@ -439,11 +439,12 @@ def main() -> None:
     with sqlite3.connect(DB_PATH) as conn:
         init_db(conn)
         combined = pd.concat(
-            [fetch_metar_europe(sync_hour), fetch_synop_europe(now, sync_hour)],
-            ignore_index=True,
-        )
-        save_observations(conn, obs_date, sync_hour, combined)
-        ensure_normals(conn, combined, sync_hour)
+                      [
+                fetch_metar_europe(sync_hour),
+                fetch_synop_europe(now, sync_hour)
+                if fetch_synop_europe.__code__.co_argcount >= 2
+                else fetch_synop_europe(now),
+            ],
 
         day_dir = ARCHIVE_DIR / obs_date
         for period_key, (period_label, days) in PERIODS.items():
