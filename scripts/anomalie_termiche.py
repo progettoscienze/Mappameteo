@@ -161,8 +161,10 @@ def ensure_normals(conn: sqlite3.Connection, stations_df: pd.DataFrame) -> None:
         .drop_duplicates("station_id")
         .loc[lambda d: ~d["station_id"].isin(cached)]
     )
-    is_italy = candidates["lat"].between(35.4, 47.4) & candidates["lon"].between(6.0, 19.2)
-    candidates = pd.concat([candidates[is_italy], candidates[~is_italy]]).head(MAX_NEW_NORMALS_PER_RUN)
+        is_italy = candidates["lat"].between(35.4, 47.4) & candidates["lon"].between(6.0, 19.2)
+    italy_df = candidates[is_italy].sample(frac=1.0, random_state=42)
+    europe_df = candidates[~is_italy].sample(frac=1.0, random_state=42)
+    candidates = pd.concat([italy_df, europe_df]).head(MAX_NEW_NORMALS_PER_RUN)
 
     for row in candidates.itertuples(index=False):
         try:
