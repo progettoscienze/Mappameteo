@@ -29,11 +29,11 @@ OGIMET_SYNOP_URL = "/".join([
     "cgi-bin",
     "getsynop",
 ])
-OPEN_METEO_ARCHIVE_URL = "/".join([
-    "https://open-meteo.com",
-    "v1",
-    "archive",
-])
+OPEN_METEO_ARCHIVE_URL = (
+    "https://"
+    + ".".join(["archive-api", "open-meteo", "com"])
+    + "/v1/archive"
+)
 
 USER_AGENT = "Mappameteo-anomalie/1.0 (progettoscienze)"
 MAX_NEW_NORMALS_PER_RUN = 40
