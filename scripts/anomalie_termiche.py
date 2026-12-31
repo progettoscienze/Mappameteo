@@ -7,7 +7,7 @@ import sqlite3
 import numpy as np
 import pandas as pd
 import requests
-from scipy.interpolate import griddata
+from scipy.ndimage import gaussian_filter
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -245,15 +245,34 @@ def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: st
     cmap = plt.get_cmap("RdBu_r")
 
     if len(sub) >= 6:
-        gx = np.arange(lon_min, lon_max + cfg["res"], cfg["res"])
+                gx = np.arange(lon_min, lon_max + cfg["res"], cfg["res"])
         gy = np.arange(lat_min, lat_max + cfg["res"], cfg["res"])
         grid_x, grid_y = np.meshgrid(gx, gy)
+        smooth_r = 1.2 if region_key == "europa" else 0.35
+        sigma = 3.2 if region_key == "europa" else 2.6
         dx = grid_x[..., None] - sub["lon"].values[None, None, :]
         dy = grid_y[..., None] - sub["lat"].values[None, None, :]
-        w = 1.0 / (dx * dx + dy * dy + 0.15) ** 1.5
+        w = 1.0 / (dx * dx + dy * dy + smooth_r) ** 1.2
         grid_z = np.sum(w * sub["anom"].values[None, None, :], axis=2) / np.sum(w, axis=2)
-        cf = ax.contourf(grid_x, grid_y, grid_z, levels=levels, cmap=cmap, extend="both", alpha=0.82, transform=ccrs.PlateCarree(), zorder=2)
-        cbar = plt.colorbar(cf, ax=ax, orientation="horizontal", pad=0.04, shrink=0.82)
+        grid_z = gaussian_filter(grid_z, sigma=sigma)
+        levels = np.arange(-12.0, 13.0, 1.0)
+        cf = ax.contourf(
+            grid_x, grid_y, grid_z,
+            levels=levels, cmap=plt.get_cmap("bwr"), extend="both",
+            alpha=0.88, transform=ccrs.PlateCarree(), zorder=2,
+        )
+        iso_levels = np.arange(-12.0, 14.0, 2.0)
+        cs = ax.contour(
+            grid_x, grid_y, grid_z,
+            levels=iso_levels,
+            colors=["#000000" if lvl == 0 else "#1f2937" for lvl in iso_levels],
+            linewidths=[1.8 if lvl == 0 else 0.65 for lvl in iso_levels],
+            linestyles="solid",
+            transform=ccrs.PlateCarree(),
+            zorder=3,
+        )
+        ax.clabel(cs, inline=True, fontsize=7.5, fmt="%g")
+        cbar = plt.colorbar(cf, ax=ax, orientation="horizontal", pad=0.04, shrink=0.82, ticks=iso_levels)
         cbar.set_label("Anomalia termica (°C rispetto a 1991–2020)")
     elif not sub.empty:
         sc = ax.scatter(sub["lon"], sub["lat"], c=sub["anom"], vmin=-6, vmax=6, cmap=cmap, s=42, edgecolor="#1e293b", linewidth=0.4, transform=ccrs.PlateCarree(), zorder=3)
