@@ -194,10 +194,25 @@ def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: st
         levels = np.arange(-12.0, 13.0, 1.0)
         cf = ax.contourf(grid_x, grid_y, grid_z, levels=levels, cmap=plt.get_cmap("bwr"), extend="both", alpha=0.88, transform=ccrs.PlateCarree(), zorder=2)
         iso = np.arange(-12.0, 14.0, 2.0)
-        cs = ax.contour(grid_x, grid_y, grid_z, levels=iso, colors=["#000000" if v == 0 else "#1f2937" for v in iso], linewidths=[1.8 if v == 0 else 0.65 for v in iso], transform=ccrs.PlateCarree(), zorder=3)
+        cs = ax.contour(
+            grid_x, grid_y, grid_z,
+            levels=iso,
+            colors=["#0f172a" if v == 0 else "#1e293b" for v in iso],
+            linewidths=[1.25 if v == 0 else 1.0 for v in iso],
+            transform=ccrs.PlateCarree(),
+            zorder=3,
+        )
+        ax.set_title(f"{cfg['title']} — Anomalia {period_label} ({ref_str})", fontsize=12, fontweight="bold")
         ax.clabel(cs, inline=True, fontsize=7.5, fmt="%g")
         plt.colorbar(cf, ax=ax, orientation="horizontal", pad=0.04, shrink=0.82, ticks=iso).set_label("Anomalia termica (°C rispetto a 1991–2020)")
-    ax.set_title(f"{cfg['title']} — Anomalia {period_label} ({ref_str})", fontsize=12, fontweight="bold")
+        ax.text(
+        0.99, 0.015, "© https://progettoscienze.com",
+        transform=ax.transAxes, ha="right", va="bottom",
+        fontsize=8, color="#334155",
+        bbox=dict(facecolor="white", alpha=0.72, edgecolor="none", pad=1.8),
+        url="https://progettoscienze.com",
+        zorder=6,
+    )
     for path in out_files:
         path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(path, bbox_inches="tight")
