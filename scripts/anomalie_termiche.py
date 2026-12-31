@@ -162,9 +162,11 @@ def ensure_normals(conn: sqlite3.Connection, stations_df: pd.DataFrame) -> None:
         .loc[lambda d: ~d["station_id"].isin(cached)]
     )
     is_italy = candidates["lat"].between(35.4, 47.4) & candidates["lon"].between(6.0, 19.2)
-    italy_df = candidates[is_italy].sample(frac=1.0, random_state=42)
-    europe_df = candidates[~is_italy].sample(frac=1.0, random_state=42)
-    candidates = pd.concat([italy_df, europe_df]).head(MAX_NEW_NORMALS_PER_RUN)
+    half = MAX_NEW_NORMALS_PER_RUN // 2
+    italy_df = candidates[is_italy].sample(frac=1.0, random_state=42).head(half)
+    europe_df = candidates[~is_italy].sample(frac=1.0, random_state=42).head(half)
+    candidates = pd.concat([italy_df, europe_df])
+
 
     for row in candidates.itertuples(index=False):
         try:
@@ -246,7 +248,10 @@ def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: st
         gx = np.arange(lon_min, lon_max + cfg["res"], cfg["res"])
         gy = np.arange(lat_min, lat_max + cfg["res"], cfg["res"])
         grid_x, grid_y = np.meshgrid(gx, gy)
-        grid_z = griddata((sub["lon"].values, sub["lat"].values), sub["anom"].values, (grid_x, grid_y), method="linear")
+        dx = grid_x[..., None] - sub["lon"].values[None, None, :]
+        dy = grid_y[..., None] - sub["lat"].values[None, None, :]
+        w = 1.0 / (dx * dx + dy * dy + 0.15) ** 1.5
+        grid_z = np.sum(w * sub["anom"].values[None, None, :], axis=2) / np.sum(w, axis=2)
         cf = ax.contourf(grid_x, grid_y, grid_z, levels=levels, cmap=cmap, extend="both", alpha=0.82, transform=ccrs.PlateCarree(), zorder=2)
         cbar = plt.colorbar(cf, ax=ax, orientation="horizontal", pad=0.04, shrink=0.82)
         cbar.set_label("Anomalia termica (°C rispetto a 1991–2020)")
