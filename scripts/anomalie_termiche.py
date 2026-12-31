@@ -447,7 +447,7 @@ def main() -> None:
         
         day_dir = ARCHIVE_DIR / obs_date
         for period_key, (period_label, days) in PERIODS.items():
-        anom_df = compute_anomalies(conn, now, days, sync_hour) if compute_anomalies.__code__.co_argcount >= 4 else compute_anomalies(conn, now, days)
+            anom_df = compute_anomalies(conn, now, days, sync_hour) if compute_anomalies.__code__.co_argcount >= 4 else compute_anomalies(conn, now, days)
 
 
             for region_key in REGIONS:
