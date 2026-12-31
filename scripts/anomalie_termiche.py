@@ -77,13 +77,17 @@ def decode_synop_temp(raw_msg: str) -> float | None:
 
 
 def fetch_metar_europe() -> pd.DataFrame:
-    df = pd.read_csv(
-        METAR_CACHE_URL,
-        compression="gzip",
-        skiprows=5,
-        usecols=["station_id", "latitude", "longitude", "temp_c"],
-        storage_options={"User-Agent": USER_AGENT},
-    )
+    empty = pd.DataFrame(columns=["station_id", "lat", "lon", "t_mean", "source"])
+    try:
+        df = pd.read_csv(
+            METAR_CACHE_URL,
+            compression="gzip",
+            skiprows=5,
+            usecols=["station_id", "latitude", "longitude", "temp_c"],
+            storage_options={"User-Agent": USER_AGENT},
+        )
+    except Exception:
+        return empty
     df = df.dropna(subset=["station_id", "latitude", "longitude", "temp_c"])
     mask = df["latitude"].between(33.0, 68.0) & df["longitude"].between(-14.0, 38.0)
     out = (
@@ -93,6 +97,7 @@ def fetch_metar_europe() -> pd.DataFrame:
     )
     out["source"] = "METAR"
     return out
+
 
 
 def fetch_synop_europe(target_day: datetime) -> pd.DataFrame:
