@@ -30,7 +30,7 @@ OGIMET_SYNOP_URL = "/".join([
     "getsynop",
 ])
 OPEN_METEO_ARCHIVE_URL = "/".join([
-    "https://open-meteo.com",
+    "https://" + "https://open-meteo.com",
     "v1",
     "archive",
 ])
@@ -223,7 +223,11 @@ def compute_anomalies(conn: sqlite3.Connection, ref_date: datetime, days: int) -
 def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: str, out_files: list[Path]) -> None:
     cfg = REGIONS[region_key]
     lon_min, lon_max, lat_min, lat_max = cfg["extent"]
-    sub = df[df["lon"].between(lon_min - 2, lon_max + 2) & df["lat"].between(lat_min - 2, lat_max + 2)]
+        if df.empty or not {"lat", "lon", "anom"}.issubset(df.columns):
+        sub = pd.DataFrame(columns=["lat", "lon", "anom"])
+    else:
+        sub = df[df["lon"].between(lon_min - 2, lon_max + 2) & df["lat"].between(lat_min - 2, lat_max + 2)]
+
 
     fig = plt.figure(figsize=(8.5, 6.2), dpi=140)
     ax = plt.axes(projection=ccrs.PlateCarree())
