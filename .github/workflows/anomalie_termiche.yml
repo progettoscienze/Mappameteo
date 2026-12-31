@@ -2,7 +2,7 @@ name: Aggiorna anomalie termiche
 
 on:
   schedule:
-    - cron: "15 6 * * *"
+    - cron: "15 0,6,12,18 * * *"
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,8 @@ jobs:
           git config user.email "actions-user@https://github.com"
           git add archivio/anomalie output/anomalie
           if ! git diff --cached --quiet; then
-            git commit -m "Aggiorna mappe anomalie termiche $(date -u +%Y-%m-%d)"
+            git commit -m "Aggiorna mappe anomalie termiche $(date -u +%Y-%m-%d_%H)UTC"
             git pull --rebase origin main
             git push
           fi
+
