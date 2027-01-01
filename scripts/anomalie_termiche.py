@@ -297,7 +297,7 @@ def main() -> None:
         print(f"Stazioni osservate ({ref_tag}): {len(combined)}")
         day_dir = ARCHIVE_DIR / obs_date
         for pk, (pl, days) in PERIODS.items():
-            anom_df = compute_anomalies(conn, now, days, sync_hour)
+            anom_df = compute_anomalies(conn, now, days)
             print(f"Periodo {pk}: {len(anom_df)} stazioni confrontate")
             for rk in REGIONS:
                 fn = f"{rk}_{pk}.png"
