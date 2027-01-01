@@ -1,0 +1,189 @@
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+import json
+import urllib.request
+
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.colors import BoundaryNorm, ListedColormap
+
+ROME_TZ = ZoneInfo("Europe/Rome")
+STATIONS_CSV = Path("archivio/estremi_giornalieri.csv")
+OUT_DIR = Path("output")
+ARCHIVE_CSV = Path("archivio/precipitazioni_giornaliere.csv")
+ARCHIVE_JSON = Path("archivio/precipitazioni_giornaliere.json")
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+ARCHIVE_CSV.parent.mkdir(parents=True, exist_ok=True)
+
+LEVELS = [0, 0.5, 2, 5, 10, 20, 35, 50, 80, 120]
+RAIN_CMAP = ListedColormap(
+    [
+        "#f1f5f9",
+        "#bae6fd",
+        "#38bdf8",
+        "#0284c7",
+        "#1d4ed8",
+        "#4338ca",
+        "#7e22ce",
+        "#c026d3",
+        "#9f1239",
+    ]
+)
+
+def load_stations() -> pd.DataFrame:
+    df = pd.read_csv(STATIONS_CSV, dtype={"id_stazione": str})
+    return (
+        df.dropna(subset=["lat", "lon", "stazione"])
+        .drop_duplicates(subset=["id_stazione"])
+        [["id_stazione", "stazione", "lat", "lon"]]
+        .reset_index(drop=True)
+    )
+
+def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 80) -> pd.DataFrame:
+    now_rome = datetime.now(ROME_TZ)
+    today_str = now_rome.date().isoformat()
+    host_api = ".".join(["api", "open-meteo", "com"])
+    rows = []
+
+    records = stations_df.to_dict("records")
+    for i in range(0, len(records), batch_size):
+        chunk = records[i : i + batch_size]
+        lats = ",".join(f"{r['lat']:.4f}" for r in chunk)
+        lons = ",".join(f"{r['lon']:.4f}" for r in chunk)
+        url = (
+            f"https://{host_api}/v1/forecast"
+            f"?latitude={lats}&longitude={lons}"
+            "&daily=precipitation_sum"
+            "&forecast_days=1"
+            "&timezone=Europe%2FRome"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+
+        items = payload if isinstance(payload, list) else [payload]
+        for st, item in zip(chunk, items):
+            vals = (item.get("daily") or {}).get("precipitation_sum") or []
+            rain_mm = float(vals[0]) if vals and vals[0] is not None else 0.0
+            rows.append(
+                {
+                    "data": today_str,
+                    "id_stazione": str(st["id_stazione"]),
+                    "stazione": str(st["stazione"]),
+                    "lat": float(st["lat"]),
+                    "lon": float(st["lon"]),
+                    "pioggia_mm": round(max(0.0, rain_mm), 1),
+                }
+            )
+
+    return pd.DataFrame(rows)
+
+def plot_rain_map(
+    df: pd.DataFrame, extent: list[float], title: str, out_path: Path, min_label_deg: float
+) -> None:
+    fig = plt.figure(figsize=(11, 8.5), dpi=160)
+    ax = plt.axes(projection=ccrs.PlateCarree())
+    ax.set_extent(extent, crs=ccrs.PlateCarree())
+    ax.add_feature(cfeature.LAND, facecolor="#f4f3ef")
+    ax.add_feature(cfeature.OCEAN, facecolor="#dceafa")
+    ax.add_feature(cfeature.COASTLINE, linewidth=0.65, edgecolor="#334155")
+    ax.add_feature(cfeature.BORDERS, linewidth=0.45, edgecolor="#64748b")
+
+    sub = df[
+        (df["lon"] >= extent[0])
+        & (df["lon"] <= extent[1])
+        & (df["lat"] >= extent[2])
+        & (df["lat"] <= extent[3])
+    ].copy()
+
+    if not sub.empty:
+        norm = BoundaryNorm(LEVELS, ncolors=RAIN_CMAP.N, extend="max")
+        sc = ax.scatter(
+            sub["lon"],
+            sub["lat"],
+            c=sub["pioggia_mm"],
+            cmap=RAIN_CMAP,
+            norm=norm,
+            s=46,
+            edgecolors="#1e293b",
+            linewidths=0.35,
+            zorder=4,
+            transform=ccrs.PlateCarree(),
+        )
+
+        # Etichetta prima gli accumuli più elevati (>= 1 mm) evitando sovrapposizioni
+        wet = sub[sub["pioggia_mm"] >= 1.0].sort_values("pioggia_mm", ascending=False)
+        placed: list[tuple[float, float]] = []
+        for _, r in wet.iterrows():
+            lat, lon = float(r["lat"]), float(r["lon"])
+            if lon > extent[1] - 7.0 and lat < extent[2] + 2.5:
+                continue
+            if all(np.hypot(lat - plat, lon - plon) >= min_label_deg for plat, plon in placed):
+                placed.append((lat, lon))
+                ax.text(
+                    lon,
+                    lat,
+                    f"{r['pioggia_mm']:.1f}",
+                    fontsize=6.3,
+                    fontweight="bold",
+                    ha="center",
+                    va="center",
+                    color="#0f172a",
+                    bbox=dict(boxstyle="round,pad=0.13", fc="white", ec="#64748b", lw=0.35, alpha=0.86),
+                    zorder=5,
+                    transform=ccrs.PlateCarree(),
+                )
+
+        cbar = plt.colorbar(sc, ax=ax, shrink=0.68, pad=0.025, ticks=LEVELS)
+        cbar.set_label("Precipitazioni giornaliere (mm)")
+
+    stamp = datetime.now(ROME_TZ).strftime("%d/%m/%Y %H:%M %Z")
+    ax.set_title(f"{title} ({len(sub)} stazioni) — {stamp}", fontsize=11, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+
+def update_archive(df: pd.DataFrame) -> None:
+    if df.empty:
+        return
+    if ARCHIVE_CSV.exists() and ARCHIVE_CSV.stat().st_size > 0:
+        old = pd.read_csv(ARCHIVE_CSV, dtype={"id_stazione": str})
+        combined = pd.concat([old, df], ignore_index=True)
+        grouped = (
+            combined.groupby(["data", "id_stazione"], as_index=False)
+            .agg({"stazione": "last", "lat": "last", "lon": "last", "pioggia_mm": "max"})
+            .sort_values(["data", "stazione"])
+        )
+    else:
+        grouped = df.sort_values(["data", "stazione"])
+
+    grouped.to_csv(ARCHIVE_CSV, index=False)
+    grouped.to_json(ARCHIVE_JSON, orient="records", force_ascii=False)
+
+def main() -> None:
+    stations = load_stations()
+    obs = fetch_daily_rain(stations)
+    print(f"Stazioni precipitazioni aggiornate: {len(obs)}")
+
+    plot_rain_map(
+        obs,
+        [6.0, 19.0, 36.2, 47.4],
+        "Precipitazioni Italia (mm)",
+        OUT_DIR / "italia_pioggia.png",
+        min_label_deg=0.65,
+    )
+    plot_rain_map(
+        obs,
+        [-11.0, 42.0, 35.0, 64.0],
+        "Precipitazioni Europa (mm)",
+        OUT_DIR / "europa_pioggia.png",
+        min_label_deg=2.2,
+    )
+    update_archive(obs)
+
+if __name__ == "__main__":
+    main()
