@@ -26,12 +26,14 @@ jobs:
         run: |
           git config user.name "actions-user"
           git config user.email "actions-user@github.com"
-          git add archivio/climatologia_1991_2020.csv output/*_anomalia_*.png 2>/dev/null || true
+          git add -f archivio/climatologia_1991_2020.csv output/*_anomalia_*.png 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "Aggiorna mappe anomalie termiche $(date -u +%Y-%m-%d_%H)UTC"
             git pull --rebase origin main
             git push
           fi
+
+
 
 
 
