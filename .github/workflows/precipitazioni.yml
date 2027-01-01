@@ -1,0 +1,24 @@
+name: Precipitazioni Stazioni IT ed EU
+
+on:
+  schedule:
+    - cron: "25 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  aggiorna-pioggia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy matplotlib cartopy tzdata
+      - run: python scripts/precipitazioni_stazioni.py
+      - run: git config user.name "actions-user"
+      - run: git config user.email "actions-user@github.com"
+      - run: git add -f output/italia_pioggia.png output/europa_pioggia.png archivio/precipitazioni_giornaliere.csv archivio/precipitazioni_giornaliere.json
+      - run: git diff --cached --quiet || (git commit -m "Aggiorna mappe precipitazioni" && git pull --rebase origin main && git push)
