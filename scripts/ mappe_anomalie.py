@@ -169,7 +169,7 @@ def main() -> None:
     clim = pd.read_csv(CLIM_CSV, dtype={"id_stazione": str})
 
     obs["dt"] = pd.to_datetime(obs["data"])
-    obs["doy"] = obs["dt"].dt.dayofyear
+    obs["doy"] = obs["dt"].dt.day_of_year
     obs["tmean"] = (obs["tmin_c"] + obs["tmax_c"]) / 2.0
 
     merged = obs.merge(clim, on=["id_stazione", "doy"], how="inner")
@@ -179,44 +179,11 @@ def main() -> None:
 
     ref_date = merged["dt"].max()
     periods = {
-     "daily": (
-         merged["dt"] == ref_date,
-         f"Anomalia Giornaliera ({ref_date.date()})",
-     ),
-     "weekly": (
-         merged["dt"] >= ref_date - pd.Timedelta(days=6),
-         f"Anomalia Ultimi 7 Giorni (al {ref_date.date()})",
-     ),
-     "monthly": (
-         merged["dt"] >= ref_date - pd.Timedelta(days=29),
-         f"Anomalia Ultimi 30 Giorni (al {ref_date.date()})",
-     ),
-     "annual": (
-         merged["dt"].dt.year == ref_date.year,
-         f"Anomalia Annuale ({ref_date.year})",
-     ),
- }
-
-     for key, (mask, label) in periods.items():
-     agg = (
-         merged[mask]
-         .groupby("id_stazione", as_index=False)
-         .agg({"lat": "last", "lon": "last", "anom": "mean"})
-     )
-     for area_key, (extent, area_label, min_deg, step) in AREAS.items():
-         plot_anomaly(
-             agg,
-             extent,
-             f"{area_label} — {label}",
-             OUT_DIR / f"{area_key}_{key}.png",
-             min_deg,
-             step,
-         )
-
- (OUT_DIR / "manifest.json").write_text(
-     f'{{"updated": "{ref_date.date()}"}}\n',
-     encoding="utf-8",
- )
+        "daily": (merged["dt"] == ref_date, f"Anomalia Giornaliera ({ref_date.date()})"),
+        "weekly": (merged["dt"] >= ref_date - pd.Timedelta(days=6), f"Anomalia Ultimi 7 Giorni (al {ref_date.date()})"),
+        "monthly": (merged["dt"] >= ref_date - pd.Timedelta(days=29), f"Anomalia Ultimi 30 Giorni (al {ref_date.date()})"),
+        "annual": (merged["dt"].dt.year == ref_date.year, f"Anomalia Annuale ({ref_date.year})"),
+    }
 
     for key, (mask, label) in periods.items():
         agg = (
@@ -224,18 +191,23 @@ def main() -> None:
             .groupby("id_stazione", as_index=False)
             .agg({"lat": "last", "lon": "last", "anom": "mean"})
         )
-    for area_key, (extent, area_label, min_deg, step) in AREAS.items():
+        for area_key, (extent, area_label, min_deg, step) in AREAS.items():
             plot_anomaly(
                 agg,
                 extent,
                 f"{area_label} — {label}",
-                OUT_DIR / f"{area_key}_anomalia_{key}.png",
+                OUT_DIR / f"{area_key}_{key}.png",
                 min_deg,
                 step,
             )
 
+    (OUT_DIR / "manifest.json").write_text(
+        f'{{"updated": "{ref_date.date()}"}}\n',
+        encoding="utf-8",
+    )
 
-    if __name__ == "__main__":
+if __name__ == "__main__":
     main()
+
 
 
