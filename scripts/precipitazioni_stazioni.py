@@ -124,7 +124,7 @@ def plot_rain_map(
     ].copy()
 
     if not sub.empty:
-        norm = BoundaryNorm(LEVELS, ncolors=RAIN_CMAP.N, extend="max")
+        norm = BoundaryNorm(LEVELS, ncolors=RAIN_CMAP.N, extend="neither")
         sc = ax.scatter(
             sub["lon"],
             sub["lat"],
