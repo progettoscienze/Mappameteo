@@ -191,45 +191,6 @@ def compute_anomalies(conn: sqlite3.Connection, ref_date: datetime, days: int) -
         return pd.DataFrame()
     return obs.groupby("station_id", as_index=False).agg(lat=("lat", "mean"), lon=("lon", "mean"), anom=("anom", "mean"))
 
-def main() -> None:
-    now = datetime.now(timezone.utc)
-    obs_date = now.strftime("%Y-%m-%d")
-    sync_hour = (now.hour // 6) * 6
-    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        init_db(conn)
-        combined = pd.concat([fetch_metar_europe(sync_hour), fetch_synop_europe(now, sync_hour)], ignore_index=True)
-        if not combined.empty:
-            conn.executemany(
-                "INSERT OR REPLACE INTO daily_obs (obs_date, utc_hour, station_id, source, lat, lon, t_mean) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [(obs_date, sync_hour, r.station_id, r.source, float(r.lat), float(r.lon), float(r.t_mean)) for r in combined.itertuples(index=False)],
-            )
-            conn.commit()
-        ensure_normals(conn, combined)
-        runs_done = [
-            f"{r[0]:02d}"
-            for r in conn.execute("SELECT DISTINCT utc_hour FROM daily_obs WHERE obs_date = ? ORDER BY utc_hour", (obs_date,)).fetchall()
-        ]
-        ref_tag = f"{obs_date} · media uscite {'/'.join(runs_done) or f'{sync_hour:02d}'} UTC"
-        day_dir = ARCHIVE_DIR / obs_date
-        day_dir.mkdir(parents=True, exist_ok=True)
-        for pk, (pl, days) in PERIODS.items():
-            anom_df = compute_anomalies(conn, now, days)
-            if pk == "daily" and not anom_df.empty:
-                anom_df.to_csv(day_dir / "daily_anom.csv", index=False)
-            for rk in REGIONS:
-                fn = f"{rk}_{pk}.png"
-                render_map(anom_df, rk, pl, ref_tag, [day_dir / fn, OUTPUT_DIR / fn])
-    dates = sorted([p.name for p in ARCHIVE_DIR.iterdir() if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", p.name)], reverse=True)
-    manifest = json.dumps({"updated_utc": now.isoformat(), "dates": dates}, indent=2)
-    (ARCHIVE_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
-    (OUTPUT_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
-
-if __name__ == "__main__":
-    main()
-
-
 def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: str, out_files: list[Path]) -> None:
     cfg = REGIONS[region_key]
     lon_min, lon_max, lat_min, lat_max = cfg["extent"]
@@ -277,6 +238,44 @@ def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: st
         path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
+
+def main() -> None:
+    now = datetime.now(timezone.utc)
+    obs_date = now.strftime("%Y-%m-%d")
+    sync_hour = (now.hour // 6) * 6
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        init_db(conn)
+        combined = pd.concat([fetch_metar_europe(sync_hour), fetch_synop_europe(now, sync_hour)], ignore_index=True)
+        if not combined.empty:
+            conn.executemany(
+                "INSERT OR REPLACE INTO daily_obs (obs_date, utc_hour, station_id, source, lat, lon, t_mean) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(obs_date, sync_hour, r.station_id, r.source, float(r.lat), float(r.lon), float(r.t_mean)) for r in combined.itertuples(index=False)],
+            )
+            conn.commit()
+        ensure_normals(conn, combined)
+        runs_done = [
+            f"{r[0]:02d}"
+            for r in conn.execute("SELECT DISTINCT utc_hour FROM daily_obs WHERE obs_date = ? ORDER BY utc_hour", (obs_date,)).fetchall()
+        ]
+        ref_tag = f"{obs_date} · media uscite {'/'.join(runs_done) or f'{sync_hour:02d}'} UTC"
+        day_dir = ARCHIVE_DIR / obs_date
+        day_dir.mkdir(parents=True, exist_ok=True)
+        for pk, (pl, days) in PERIODS.items():
+            anom_df = compute_anomalies(conn, now, days)
+            if pk == "daily" and not anom_df.empty:
+                anom_df.to_csv(day_dir / "daily_anom.csv", index=False)
+            for rk in REGIONS:
+                fn = f"{rk}_{pk}.png"
+                render_map(anom_df, rk, pl, ref_tag, [day_dir / fn, OUTPUT_DIR / fn])
+    dates = sorted([p.name for p in ARCHIVE_DIR.iterdir() if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", p.name)], reverse=True)
+    manifest = json.dumps({"updated_utc": now.isoformat(), "dates": dates}, indent=2)
+    (ARCHIVE_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
+    (OUTPUT_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
+
+if __name__ == "__main__":
+    main()
 
 def main() -> None:
     now = datetime.now(timezone.utc)
