@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - run: pip install pandas numpy scipy matplotlib cartopy
       - run: python scripts/crea_climatologia.py
-      - run: python scripts/mappe_anomalie.py
+      - run: python scripts/anomalie_termiche.py
       - run: git config user.name "actions-user"
       - run: git config user.email "actions-user@github.com"
       - run: git add -f archivio/climatologia_1991_2020.csv output/anomalie/*.png output/anomalie/manifest.json || true
