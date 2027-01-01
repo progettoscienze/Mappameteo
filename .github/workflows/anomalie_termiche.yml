@@ -17,20 +17,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pandas numpy scipy matplotlib cartopy
-      - name: Genera climatologia e mappe anomalie
-        run: |
-       python scripts/crea_climatologia.py
-       python scripts/mappe_anomalie.py
-       ls -lh output/anomalie/
-      - name: Commit output e archivio
-        run: |
-          git config user.name "actions-user"
-          git config user.email "actions-user@github.com"
-          if [ -f archivio/climatologia_1991_2020.csv ]; then
-            git add -f archivio/climatologia_1991_2020.csv
-          fi
-          git add -f output/anomalie/*.png output/anomalie/manifest.json
-
+      - run: python scripts/crea_climatologia.py
+      - run: python scripts/mappe_anomalie.py
+      - run: git config user.name "actions-user"
+      - run: git config user.email "actions-user@github.com"
+      - run: git add -f archivio/climatologia_1991_2020.csv output/anomalie/*.png output/anomalie/manifest.json || true
+      - run: git diff --cached --quiet || (git commit -m "Aggiorna mappe anomalie termiche" && git pull --rebase origin main && git push)
 
 
 
