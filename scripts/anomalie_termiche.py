@@ -112,23 +112,39 @@ def fetch_synop_europe(target_day: datetime, sync_hour: int) -> pd.DataFrame:
     out = df.groupby("station_id", as_index=False).agg(lat=("lat", "mean"), lon=("lon", "mean"), t_mean=("t_mean", "mean"))
     out["source"] = "SYNOP"
     return out
-def ensure_normals(conn: sqlite3.Connection, stations_df: pd.DataFrame, sync_hour: int) -> None:
+def ensure_normals(conn: sqlite3.Connection, stations_df: pd.DataFrame) -> None:
     if stations_df.empty:
         return
-    cached = {r[0] for r in conn.execute("SELECT DISTINCT station_id FROM normals_cache WHERE utc_hour = ?", (sync_hour,)).fetchall()}
+    cached = {
+        r[0]
+        for r in conn.execute(
+            "SELECT station_id FROM normals_cache GROUP BY station_id HAVING COUNT(DISTINCT utc_hour) >= 4"
+        ).fetchall()
+    }
     cand = stations_df[["station_id", "lat", "lon"]].drop_duplicates("station_id")
     cand = cand[~cand["station_id"].isin(cached)]
     is_it = cand["lat"].between(35.4, 47.4) & cand["lon"].between(6.0, 19.2)
     half = MAX_NEW_NORMALS_PER_RUN // 2
-    cand = pd.concat([cand[is_it].sample(frac=1.0, random_state=42).head(half), cand[~is_it].sample(frac=1.0, random_state=42).head(half)])
+    cand = pd.concat([
+        cand[is_it].sample(frac=1.0, random_state=42).head(half),
+        cand[~is_it].sample(frac=1.0, random_state=42).head(half),
+    ])
     mmdd_labels = pd.date_range("2020-01-01", "2020-12-31", freq="D").strftime("%m-%d")
 
     for row in cand.itertuples(index=False):
         try:
             r = requests.get(
                 OPEN_METEO_ARCHIVE_URL,
-                params={"latitude": round(float(row.lat), 4), "longitude": round(float(row.lon), 4), "start_date": "1991-01-01", "end_date": "2020-12-31", "hourly": "temperature_2m", "timezone": "UTC"},
-                headers={"User-Agent": USER_AGENT}, timeout=45,
+                params={
+                    "latitude": round(float(row.lat), 4),
+                    "longitude": round(float(row.lon), 4),
+                    "start_date": "1991-01-01",
+                    "end_date": "2020-12-31",
+                    "hourly": "temperature_2m",
+                    "timezone": "UTC",
+                },
+                headers={"User-Agent": USER_AGENT},
+                timeout=45,
             )
             r.raise_for_status()
             hr = r.json().get("hourly", {})
@@ -137,31 +153,36 @@ def ensure_normals(conn: sqlite3.Connection, stations_df: pd.DataFrame, sync_hou
             continue
         if not times or len(times) != len(temps):
             continue
-        hist = pd.DataFrame({"date": pd.to_datetime(times), "t": temps}).dropna(subset=["t"])
-        hist = hist[hist["date"].dt.hour == sync_hour]
-        if hist.empty:
-            continue
-        doy = hist.groupby(hist["date"].dt.dayofyear)["t"].mean().reindex(range(1, 367)).interpolate(limit_direction="both")
-        smooth = pd.concat([doy.iloc[-7:], doy, doy.iloc[:7]], ignore_index=True).rolling(15, center=True).mean().iloc[7:-7].reset_index(drop=True)
-        conn.executemany(
-            "INSERT OR REPLACE INTO normals_cache (station_id, mmdd, utc_hour, t_norm) VALUES (?, ?, ?, ?)",
-            [(row.station_id, m, sync_hour, float(v)) for m, v in zip(mmdd_labels, smooth.values)],
-        )
-        conn.commit()
+        hist_all = pd.DataFrame({"date": pd.to_datetime(times), "t": temps}).dropna(subset=["t"])
+        batch = []
+        for h in (0, 6, 12, 18):
+            hist = hist_all[hist_all["date"].dt.hour == h]
+            if hist.empty:
+                continue
+            doy = hist.groupby(hist["date"].dt.dayofyear)["t"].mean().reindex(range(1, 367)).interpolate(limit_direction="both")
+            smooth = pd.concat([doy.iloc[-7:], doy, doy.iloc[:7]], ignore_index=True).rolling(15, center=True).mean().iloc[7:-7].reset_index(drop=True)
+            batch.extend((row.station_id, m, h, float(v)) for m, v in zip(mmdd_labels, smooth.values))
+        if batch:
+            conn.executemany(
+                "INSERT OR REPLACE INTO normals_cache (station_id, mmdd, utc_hour, t_norm) VALUES (?, ?, ?, ?)",
+                batch,
+            )
+            conn.commit()
 
-def compute_anomalies(conn: sqlite3.Connection, ref_date: datetime, days: int, sync_hour: int) -> pd.DataFrame:
+def compute_anomalies(conn: sqlite3.Connection, ref_date: datetime, days: int) -> pd.DataFrame:
     s = (ref_date - timedelta(days=days - 1)).strftime("%Y-%m-%d")
     e = ref_date.strftime("%Y-%m-%d")
     q = (
-        "SELECT o.obs_date, o.station_id, AVG(o.lat) AS lat, AVG(o.lon) AS lon, AVG(o.t_mean) AS t_obs, n.t_norm "
+        "SELECT o.obs_date, o.station_id, AVG(o.lat) AS lat, AVG(o.lon) AS lon, "
+        "AVG(o.t_mean - n.t_norm) AS anom, COUNT(DISTINCT o.utc_hour) AS n_runs "
         "FROM daily_obs o JOIN normals_cache n "
         "ON n.station_id = o.station_id AND n.mmdd = substr(o.obs_date, 6, 5) AND n.utc_hour = o.utc_hour "
-        "WHERE o.obs_date BETWEEN ? AND ? AND o.utc_hour = ? GROUP BY o.obs_date, o.station_id, n.t_norm"
+        "WHERE o.obs_date BETWEEN ? AND ? "
+        "GROUP BY o.obs_date, o.station_id"
     )
-    obs = pd.read_sql_query(q, conn, params=(s, e, sync_hour))
+    obs = pd.read_sql_query(q, conn, params=(s, e))
     if obs.empty:
         return pd.DataFrame()
-    obs["anom"] = obs["t_obs"] - obs["t_norm"]
     obs = obs[obs["anom"].between(-9.0, 9.0)]
     if obs.empty:
         return pd.DataFrame()
@@ -169,6 +190,45 @@ def compute_anomalies(conn: sqlite3.Connection, ref_date: datetime, days: int, s
     if obs.empty:
         return pd.DataFrame()
     return obs.groupby("station_id", as_index=False).agg(lat=("lat", "mean"), lon=("lon", "mean"), anom=("anom", "mean"))
+
+def main() -> None:
+    now = datetime.now(timezone.utc)
+    obs_date = now.strftime("%Y-%m-%d")
+    sync_hour = (now.hour // 6) * 6
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        init_db(conn)
+        combined = pd.concat([fetch_metar_europe(sync_hour), fetch_synop_europe(now, sync_hour)], ignore_index=True)
+        if not combined.empty:
+            conn.executemany(
+                "INSERT OR REPLACE INTO daily_obs (obs_date, utc_hour, station_id, source, lat, lon, t_mean) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(obs_date, sync_hour, r.station_id, r.source, float(r.lat), float(r.lon), float(r.t_mean)) for r in combined.itertuples(index=False)],
+            )
+            conn.commit()
+        ensure_normals(conn, combined)
+        runs_done = [
+            f"{r[0]:02d}"
+            for r in conn.execute("SELECT DISTINCT utc_hour FROM daily_obs WHERE obs_date = ? ORDER BY utc_hour", (obs_date,)).fetchall()
+        ]
+        ref_tag = f"{obs_date} · media uscite {'/'.join(runs_done) or f'{sync_hour:02d}'} UTC"
+        day_dir = ARCHIVE_DIR / obs_date
+        day_dir.mkdir(parents=True, exist_ok=True)
+        for pk, (pl, days) in PERIODS.items():
+            anom_df = compute_anomalies(conn, now, days)
+            if pk == "daily" and not anom_df.empty:
+                anom_df.to_csv(day_dir / "daily_anom.csv", index=False)
+            for rk in REGIONS:
+                fn = f"{rk}_{pk}.png"
+                render_map(anom_df, rk, pl, ref_tag, [day_dir / fn, OUTPUT_DIR / fn])
+    dates = sorted([p.name for p in ARCHIVE_DIR.iterdir() if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", p.name)], reverse=True)
+    manifest = json.dumps({"updated_utc": now.isoformat(), "dates": dates}, indent=2)
+    (ARCHIVE_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
+    (OUTPUT_DIR / "manifest.json").write_text(manifest, encoding="utf-8")
+
+if __name__ == "__main__":
+    main()
+
 
 def render_map(df: pd.DataFrame, region_key: str, period_label: str, ref_str: str, out_files: list[Path]) -> None:
     cfg = REGIONS[region_key]
