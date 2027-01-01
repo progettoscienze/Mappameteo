@@ -197,7 +197,7 @@ def main() -> None:
      ),
  }
 
- for key, (mask, label) in periods.items():
+     for key, (mask, label) in periods.items():
      agg = (
          merged[mask]
          .groupby("id_stazione", as_index=False)
@@ -224,7 +224,7 @@ def main() -> None:
             .groupby("id_stazione", as_index=False)
             .agg({"lat": "last", "lon": "last", "anom": "mean"})
         )
-        for area_key, (extent, area_label, min_deg, step) in AREAS.items():
+    for area_key, (extent, area_label, min_deg, step) in AREAS.items():
             plot_anomaly(
                 agg,
                 extent,
@@ -235,7 +235,7 @@ def main() -> None:
             )
 
 
-if __name__ == "__main__":
+    if __name__ == "__main__":
     main()
 
 
