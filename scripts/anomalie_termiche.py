@@ -293,7 +293,7 @@ def main() -> None:
                 [(obs_date, sync_hour, r.station_id, r.source, float(r.lat), float(r.lon), float(r.t_mean)) for r in combined.itertuples(index=False)],
             )
             conn.commit()
-        ensure_normals(conn, combined, sync_hour)
+        ensure_normals(conn, combined)
         print(f"Stazioni osservate ({ref_tag}): {len(combined)}")
         day_dir = ARCHIVE_DIR / obs_date
         for pk, (pl, days) in PERIODS.items():
