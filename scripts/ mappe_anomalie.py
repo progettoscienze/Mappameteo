@@ -9,7 +9,7 @@ from scipy.interpolate import Rbf
 
 ARCHIVE_CSV = Path("archivio/estremi_giornalieri.csv")
 CLIM_CSV = Path("archivio/climatologia_1991_2020.csv")
-OUT_DIR = Path("output")
+OUT_DIR = Path("output/anomalie")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 AREAS = {
