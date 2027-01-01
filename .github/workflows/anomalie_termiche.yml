@@ -22,16 +22,20 @@ jobs:
           if [ -f scripts/mappe_anomalie.py ]; then
             python scripts/mappe_anomalie.py
           fi
-      - name: Commit output e archivio
+            - name: Commit output e archivio
         run: |
           git config user.name "actions-user"
           git config user.email "actions-user@github.com"
-          git add -f archivio/climatologia_1991_2020.csv output/*_anomalia_*.png 2>/dev/null || true
+          if [ -f archivio/climatologia_1991_2020.csv ]; then
+            git add -f archivio/climatologia_1991_2020.csv
+          fi
+          git add -f output/*_anomalia_*.png 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "Aggiorna mappe anomalie termiche $(date -u +%Y-%m-%d_%H)UTC"
             git pull --rebase origin main
             git push
           fi
+
 
 
 
