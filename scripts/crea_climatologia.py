@@ -88,7 +88,7 @@ def main() -> None:
                 continue
 
             df = pd.DataFrame({"date": pd.to_datetime(dates), "tmean": means}).dropna()
-            df["doy"] = df["date"].dt.dayofyear
+            df["doy"] = df["date"].dt.day_of_year
             clim = df.groupby("doy", as_index=False)["tmean"].mean()
             clim["tmean_clim"] = clim["tmean"].rolling(11, min_periods=1, center=True).mean().round(2)
             clim["id_stazione"] = st["id_stazione"]
