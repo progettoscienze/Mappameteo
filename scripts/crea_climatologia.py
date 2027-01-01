@@ -11,19 +11,27 @@ CLIM_CSV = Path("archivio/climatologia_1991_2020.csv")
 MAX_SECONDS = 240
 
 def fetch_json(url: str) -> object:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Clim/2.0"})
-    for attempt in range(4):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Clim/2.1"})
+    for attempt in range(5):
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code == 429 and attempt < 3:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 4:
                 wait = 20 * (attempt + 1)
-                print(f"HTTP 429, attendo {wait}s...", flush=True)
+                print(f"HTTP {exc.code}, attendo {wait}s...", flush=True)
                 time.sleep(wait)
                 continue
             raise
-    raise RuntimeError("Limite API raggiunto.")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < 4:
+                wait = 10 * (attempt + 1)
+                print(f"Timeout rete ({exc}), riprovo tra {wait}s...", flush=True)
+                time.sleep(wait)
+                continue
+            raise
+    raise RuntimeError("Limite tentativi raggiunto.")
+
 
 def main() -> None:
     started = time.monotonic()
