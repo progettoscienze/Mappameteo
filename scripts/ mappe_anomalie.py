@@ -178,7 +178,7 @@ def main() -> None:
         return
 
     ref_date = merged["dt"].max()
-     periods = {
+    periods = {
      "daily": (
          merged["dt"] == ref_date,
          f"Anomalia Giornaliera ({ref_date.date()})",
