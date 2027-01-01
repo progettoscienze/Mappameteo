@@ -16,7 +16,55 @@
   var chartWrap = document.getElementById("mm-chart-wrap");
   var chartNote = document.getElementById("mm-chart-note");
 
-  function setMap() {
+  function csvCell(v) {
+    var s = String(v == null ? "" : v).replace(/"/g, '""');
+    return '"' + s + '"';
+  }
+
+  function downloadStationCsv(stationId) {
+    var sid = String(stationId || "");
+    var series = rows
+      .filter(function (r) { return String(r.id_stazione) === sid; })
+      .sort(function (a, b) { return String(a.data || "").localeCompare(String(b.data || "")); });
+    if (!series.length) return;
+
+    var header = ["data", "id_stazione", "stazione", "lat", "lon", "tmin_c", "tmax_c"].join(",");
+    var lines = [header];
+    for (var i = 0; i < series.length; i++) {
+      var r = series[i];
+      lines.push([
+        csvCell(r.data),
+        csvCell(r.id_stazione),
+        csvCell(r.stazione),
+        csvCell(r.lat),
+        csvCell(r.lon),
+        csvCell(r.tmin_c),
+        csvCell(r.tmax_c)
+      ].join(","));
+    }
+
+    var safeName = String(series[series.length - 1].stazione || sid)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "");
+    var blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "stazione_" + sid + (safeName ? "_" + safeName : "") + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  var chartCsvBtn = document.getElementById("mm-chart-csv");
+  if (chartCsvBtn) {
+    chartCsvBtn.addEventListener("click", function () {
+      if (picked) downloadStationCsv(picked);
+    });
+  }
+    function setMap() {
     var name = area === "italia" ? "italia_temp.png" : "europa_temp.png";
     img.src = base + "/output/" + name + "?v=" + Date.now();
   }
@@ -153,6 +201,25 @@
           td.textContent = vals[c];
           tr.appendChild(td);
         }
+                var tdCsv = document.createElement("td");
+        tdCsv.style.padding = "6px";
+        var btnCsv = document.createElement("button");
+        btnCsv.type = "button";
+        btnCsv.textContent = "CSV";
+        btnCsv.style.padding = "2px 6px";
+        btnCsv.style.border = "1px solid #0284c7";
+        btnCsv.style.background = "#fff";
+        btnCsv.style.color = "#0284c7";
+        btnCsv.style.borderRadius = "4px";
+        btnCsv.style.cursor = "pointer";
+        btnCsv.style.fontSize = "0.72rem";
+        btnCsv.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          downloadStationCsv(sid);
+        });
+        tdCsv.appendChild(btnCsv);
+        tr.appendChild(tdCsv);
+
         tbody.appendChild(tr);
       })(visible[i]);
     }
@@ -209,3 +276,4 @@
   setMap();
   load();
 })();
+
