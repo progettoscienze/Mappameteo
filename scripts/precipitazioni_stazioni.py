@@ -2,6 +2,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import json
+import time
+import urllib.error
 import urllib.request
 
 import cartopy.crs as ccrs
@@ -34,6 +36,29 @@ RAIN_CMAP = ListedColormap(
     ]
 )
 
+def fetch_json_retry(url: str, max_retries: int = 6) -> object:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.1"})
+    for attempt in range(max_retries):
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                wait = int(retry_after) if retry_after and retry_after.isdigit() else 15 * (attempt + 1)
+                print(f"HTTP {exc.code}, attendo {wait}s...", flush=True)
+                time.sleep(wait)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < max_retries - 1:
+                wait = 10 * (attempt + 1)
+                print(f"Errore rete ({exc}), riprovo tra {wait}s...", flush=True)
+                time.sleep(wait)
+                continue
+            raise
+    raise RuntimeError("Troppi tentativi falliti.")
+
 def load_stations() -> pd.DataFrame:
     df = pd.read_csv(STATIONS_CSV, dtype={"id_stazione": str})
     return (
@@ -43,7 +68,7 @@ def load_stations() -> pd.DataFrame:
         .reset_index(drop=True)
     )
 
-def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 80) -> pd.DataFrame:
+def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 50) -> pd.DataFrame:
     now_rome = datetime.now(ROME_TZ)
     today_str = now_rome.date().isoformat()
     host_api = ".".join(["api", "open-meteo", "com"])
@@ -61,10 +86,7 @@ def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 80) -> pd.Data
             "&forecast_days=1"
             "&timezone=Europe%2FRome"
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-
+        payload = fetch_json_retry(url)
         items = payload if isinstance(payload, list) else [payload]
         for st, item in zip(chunk, items):
             vals = (item.get("daily") or {}).get("precipitation_sum") or []
@@ -79,6 +101,7 @@ def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 80) -> pd.Data
                     "pioggia_mm": round(max(0.0, rain_mm), 1),
                 }
             )
+        time.sleep(2.5)
 
     return pd.DataFrame(rows)
 
@@ -115,7 +138,6 @@ def plot_rain_map(
             transform=ccrs.PlateCarree(),
         )
 
-        # Etichetta prima gli accumuli più elevati (>= 1 mm) evitando sovrapposizioni
         wet = sub[sub["pioggia_mm"] >= 1.0].sort_values("pioggia_mm", ascending=False)
         placed: list[tuple[float, float]] = []
         for _, r in wet.iterrows():
@@ -167,7 +189,7 @@ def update_archive(df: pd.DataFrame) -> None:
 def main() -> None:
     stations = load_stations()
     obs = fetch_daily_rain(stations)
-    print(f"Stazioni precipitazioni aggiornate: {len(obs)}")
+    print(f"Stazioni precipitazioni aggiornate: {len(obs)}", flush=True)
 
     plot_rain_map(
         obs,
@@ -187,3 +209,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
