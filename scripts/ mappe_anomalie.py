@@ -178,24 +178,45 @@ def main() -> None:
         return
 
     ref_date = merged["dt"].max()
-    periods = {
-        "giornaliera": (
-            merged["dt"] == ref_date,
-            f"Anomalia Giornaliera ({ref_date.date()})",
-        ),
-        "settimanale": (
-            merged["dt"] >= ref_date - pd.Timedelta(days=6),
-            f"Anomalia Ultimi 7 Giorni (al {ref_date.date()})",
-        ),
-        "mensile": (
-            merged["dt"] >= ref_date - pd.Timedelta(days=29),
-            f"Anomalia Ultimi 30 Giorni (al {ref_date.date()})",
-        ),
-        "annuale": (
-            merged["dt"].dt.year == ref_date.year,
-            f"Anomalia Annuale ({ref_date.year})",
-        ),
-    }
+     periods = {
+     "daily": (
+         merged["dt"] == ref_date,
+         f"Anomalia Giornaliera ({ref_date.date()})",
+     ),
+     "weekly": (
+         merged["dt"] >= ref_date - pd.Timedelta(days=6),
+         f"Anomalia Ultimi 7 Giorni (al {ref_date.date()})",
+     ),
+     "monthly": (
+         merged["dt"] >= ref_date - pd.Timedelta(days=29),
+         f"Anomalia Ultimi 30 Giorni (al {ref_date.date()})",
+     ),
+     "annual": (
+         merged["dt"].dt.year == ref_date.year,
+         f"Anomalia Annuale ({ref_date.year})",
+     ),
+ }
+
+ for key, (mask, label) in periods.items():
+     agg = (
+         merged[mask]
+         .groupby("id_stazione", as_index=False)
+         .agg({"lat": "last", "lon": "last", "anom": "mean"})
+     )
+     for area_key, (extent, area_label, min_deg, step) in AREAS.items():
+         plot_anomaly(
+             agg,
+             extent,
+             f"{area_label} — {label}",
+             OUT_DIR / f"{area_key}_{key}.png",
+             min_deg,
+             step,
+         )
+
+ (OUT_DIR / "manifest.json").write_text(
+     f'{{"updated": "{ref_date.date()}"}}\n',
+     encoding="utf-8",
+ )
 
     for key, (mask, label) in periods.items():
         agg = (
