@@ -18,10 +18,10 @@ jobs:
           python-version: "3.12"
       - run: pip install pandas numpy scipy matplotlib cartopy
       - run: |
-       if [ ! -f archivio/climatologia_1991_2020.csv ]; then
-         python scripts/crea_climatologia.py
-       fi
-       python scripts/mappe_anomalie.py
+          if [ ! -f archivio/climatologia_1991_2020.csv ]; then
+            python scripts/crea_climatologia.py
+          fi
+          python scripts/mappe_anomalie.py
       - name: Commit output e archivio
         run: |
           git config user.name "actions-user"
@@ -32,4 +32,5 @@ jobs:
             git pull --rebase origin main
             git push
           fi
+
 
