@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pandas numpy matplotlib cartopy tzdata
+      - run: pip install pandas numpy scipy matplotlib cartopy tzdata
       - run: python scripts/precipitazioni_stazioni.py
       - run: git config user.name "actions-user"
       - run: git config user.email "actions-user@github.com"
