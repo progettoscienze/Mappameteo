@@ -11,7 +11,8 @@ import cartopy.feature as cfeature
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.colors import LinearSegmentedColormap
+from scipy.interpolate import Rbf
 
 ROME_TZ = ZoneInfo("Europe/Rome")
 STATIONS_CSV = Path("archivio/estremi_giornalieri.csv")
@@ -21,23 +22,22 @@ ARCHIVE_JSON = Path("archivio/precipitazioni_giornaliere.json")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 ARCHIVE_CSV.parent.mkdir(parents=True, exist_ok=True)
 
-LEVELS = [0, 0.5, 2, 5, 10, 20, 35, 50, 80, 120]
-RAIN_CMAP = ListedColormap(
+RAIN_CMAP = LinearSegmentedColormap.from_list(
+    "rain_continuous",
     [
-        "#f1f5f9",
-        "#bae6fd",
-        "#38bdf8",
-        "#0284c7",
-        "#1d4ed8",
-        "#4338ca",
-        "#7e22ce",
-        "#c026d3",
-        "#9f1239",
-    ]
+        (0.00, "#f8fafc"),  #   0 mm asciutto
+        (0.04, "#bae6fd"),  #   5 mm pioggia debole
+        (0.12, "#38bdf8"),  #  15 mm moderata
+        (0.25, "#0284c7"),  #  30 mm abbondante
+        (0.42, "#1d4ed8"),  #  50 mm forte
+        (0.67, "#7e22ce"),  #  80 mm molto forte
+        (0.85, "#c026d3"),  # 102 mm intensa
+        (1.00, "#881337"),  # 120 mm estrema
+    ],
 )
 
 def fetch_json_retry(url: str, max_retries: int = 6) -> object:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.2"})
     for attempt in range(max_retries):
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
@@ -105,34 +105,79 @@ def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 50) -> pd.Data
 
     return pd.DataFrame(rows)
 
+def interpolate_rain(
+    df: pd.DataFrame, extent: list[float], grid_step: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    gx = np.arange(extent[0] - 1.5, extent[1] + 1.5 + grid_step, grid_step)
+    gy = np.arange(extent[2] - 1.5, extent[3] + 1.5 + grid_step, grid_step)
+    grid_lon, grid_lat = np.meshgrid(gx, gy)
+
+    pts = df.groupby(["lon", "lat"], as_index=False)["pioggia_mm"].mean()
+    rbf = Rbf(
+        pts["lon"].to_numpy(),
+        pts["lat"].to_numpy(),
+        pts["pioggia_mm"].to_numpy(),
+        function="multiquadric",
+        smooth=1.2,
+    )
+    field = np.clip(rbf(grid_lon, grid_lat), 0.0, 120.0)
+    return grid_lon, grid_lat, field
+
 def plot_rain_map(
-    df: pd.DataFrame, extent: list[float], title: str, out_path: Path, min_label_deg: float
+    df: pd.DataFrame,
+    extent: list[float],
+    title: str,
+    out_path: Path,
+    min_label_deg: float,
+    grid_step: float,
 ) -> None:
     fig = plt.figure(figsize=(11, 8.5), dpi=160)
     ax = plt.axes(projection=ccrs.PlateCarree())
     ax.set_extent(extent, crs=ccrs.PlateCarree())
-    ax.add_feature(cfeature.LAND, facecolor="#f4f3ef")
-    ax.add_feature(cfeature.OCEAN, facecolor="#dceafa")
-    ax.add_feature(cfeature.COASTLINE, linewidth=0.65, edgecolor="#334155")
-    ax.add_feature(cfeature.BORDERS, linewidth=0.45, edgecolor="#64748b")
+    ax.set_facecolor("#f8fafc")
+
+    buf = df[
+        (df["lon"] >= extent[0] - 3.0)
+        & (df["lon"] <= extent[1] + 3.0)
+        & (df["lat"] >= extent[2] - 3.0)
+        & (df["lat"] <= extent[3] + 3.0)
+    ].dropna(subset=["lon", "lat", "pioggia_mm"])
 
     sub = df[
         (df["lon"] >= extent[0])
         & (df["lon"] <= extent[1])
         & (df["lat"] >= extent[2])
         & (df["lat"] <= extent[3])
-    ].copy()
+    ].dropna(subset=["lon", "lat", "pioggia_mm"]).copy()
+
+    if len(buf) >= 6:
+        glon, glat, field = interpolate_rain(buf, extent, grid_step)
+        ax.imshow(
+            field,
+            extent=[glon.min(), glon.max(), glat.min(), glat.max()],
+            origin="lower",
+            cmap=RAIN_CMAP,
+            vmin=0.0,
+            vmax=120.0,
+            interpolation="bicubic",
+            alpha=0.80,
+            zorder=1,
+            transform=ccrs.PlateCarree(),
+        )
+
+    ax.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#1e293b", zorder=2)
+    ax.add_feature(cfeature.BORDERS, linewidth=0.5, edgecolor="#475569", zorder=2)
 
     if not sub.empty:
-        norm = BoundaryNorm(LEVELS, ncolors=RAIN_CMAP.N, extend="neither")
         sc = ax.scatter(
             sub["lon"],
             sub["lat"],
             c=sub["pioggia_mm"],
             cmap=RAIN_CMAP,
-            norm=norm,
-            s=46,
-            edgecolors="#1e293b",
+            vmin=0.0,
+            vmax=120.0,
+            s=36,
+            edgecolors="#0f172a",
             linewidths=0.35,
             zorder=4,
             transform=ccrs.PlateCarree(),
@@ -160,7 +205,8 @@ def plot_rain_map(
                     transform=ccrs.PlateCarree(),
                 )
 
-        cbar = plt.colorbar(sc, ax=ax, shrink=0.68, pad=0.025, ticks=LEVELS)
+        cbar = plt.colorbar(sc, ax=ax, shrink=0.68, pad=0.025)
+        cbar.set_ticks([0, 10, 20, 40, 60, 80, 100, 120])
         cbar.set_label("Precipitazioni giornaliere (mm)")
 
     stamp = datetime.now(ROME_TZ).strftime("%d/%m/%Y %H:%M %Z")
@@ -197,6 +243,7 @@ def main() -> None:
         "Precipitazioni Italia (mm)",
         OUT_DIR / "italia_pioggia.png",
         min_label_deg=0.65,
+        grid_step=0.12,
     )
     plot_rain_map(
         obs,
@@ -204,9 +251,11 @@ def main() -> None:
         "Precipitazioni Europa (mm)",
         OUT_DIR / "europa_pioggia.png",
         min_label_deg=2.2,
+        grid_step=0.35,
     )
     update_archive(obs)
 
 if __name__ == "__main__":
     main()
+
 
