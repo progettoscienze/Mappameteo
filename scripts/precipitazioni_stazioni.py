@@ -11,7 +11,7 @@ import cartopy.feature as cfeature
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import FuncNorm, LinearSegmentedColormap
 from scipy.interpolate import Rbf
 
 ROME_TZ = ZoneInfo("Europe/Rome")
@@ -22,22 +22,36 @@ ARCHIVE_JSON = Path("archivio/precipitazioni_giornaliere.json")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 ARCHIVE_CSV.parent.mkdir(parents=True, exist_ok=True)
 
+MAX_MM = 1000.0
+TICKS_MM = [0, 2, 10, 25, 50, 100, 200, 350, 500, 750, 1000]
+
+# Posizioni in scala sqrt(mm) / sqrt(1000) per dare forte contrasto anche tra 1 e 50 mm
 RAIN_CMAP = LinearSegmentedColormap.from_list(
-    "rain_continuous",
+    "rain_high_contrast_1000",
     [
-        (0.00, "#f8fafc"),  #   0 mm asciutto
-        (0.04, "#bae6fd"),  #   5 mm pioggia debole
-        (0.12, "#38bdf8"),  #  15 mm moderata
-        (0.25, "#0284c7"),  #  30 mm abbondante
-        (0.42, "#1d4ed8"),  #  50 mm forte
-        (0.67, "#7e22ce"),  #  80 mm molto forte
-        (0.85, "#c026d3"),  # 102 mm intensa
-        (1.00, "#881337"),  # 120 mm estrema
+        (0.000, "#f8fafc"),  #    0 mm asciutto
+        (0.032, "#7dd3fc"),  #    1 mm debole
+        (0.071, "#0ea5e9"),  #    5 mm leggera
+        (0.122, "#0369a1"),  #   15 mm moderata
+        (0.173, "#1d4ed8"),  #   30 mm abbondante
+        (0.224, "#16a34a"),  #   50 mm forte (stacco netto verde)
+        (0.316, "#eab308"),  #  100 mm molto forte (giallo vivo)
+        (0.447, "#f97316"),  #  200 mm nubifragio (arancione)
+        (0.592, "#dc2626"),  #  350 mm alluvionale (rosso)
+        (0.707, "#9333ea"),  #  500 mm estremo (viola)
+        (0.866, "#be185d"),  #  750 mm eccezionale (magenta scuro)
+        (1.000, "#2e0219"),  # 1000 mm record Genova Bolzaneto
     ],
 )
 
+RAIN_NORM = FuncNorm(
+    (lambda x: np.sqrt(np.clip(x, 0.0, MAX_MM)), lambda y: np.square(np.clip(y, 0.0, np.sqrt(MAX_MM)))),
+    vmin=0.0,
+    vmax=MAX_MM,
+)
+
 def fetch_json_retry(url: str, max_retries: int = 6) -> object:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mappameteo-Rain/1.3"})
     for attempt in range(max_retries):
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
@@ -98,7 +112,7 @@ def fetch_daily_rain(stations_df: pd.DataFrame, batch_size: int = 50) -> pd.Data
                     "stazione": str(st["stazione"]),
                     "lat": float(st["lat"]),
                     "lon": float(st["lon"]),
-                    "pioggia_mm": round(max(0.0, rain_mm), 1),
+                    "pioggia_mm": round(min(MAX_MM, max(0.0, rain_mm)), 1),
                 }
             )
         time.sleep(2.5)
@@ -118,9 +132,9 @@ def interpolate_rain(
         pts["lat"].to_numpy(),
         pts["pioggia_mm"].to_numpy(),
         function="multiquadric",
-        smooth=1.2,
+        smooth=1.0,
     )
-    field = np.clip(rbf(grid_lon, grid_lat), 0.0, 120.0)
+    field = np.clip(rbf(grid_lon, grid_lat), 0.0, MAX_MM)
     return grid_lon, grid_lat, field
 
 def plot_rain_map(
@@ -157,16 +171,15 @@ def plot_rain_map(
             extent=[glon.min(), glon.max(), glat.min(), glat.max()],
             origin="lower",
             cmap=RAIN_CMAP,
-            vmin=0.0,
-            vmax=120.0,
+            norm=RAIN_NORM,
             interpolation="bicubic",
-            alpha=0.80,
+            alpha=0.88,
             zorder=1,
             transform=ccrs.PlateCarree(),
         )
 
-    ax.add_feature(cfeature.COASTLINE, linewidth=0.75, edgecolor="#1e293b", zorder=2)
-    ax.add_feature(cfeature.BORDERS, linewidth=0.5, edgecolor="#475569", zorder=2)
+    ax.add_feature(cfeature.COASTLINE, linewidth=0.8, edgecolor="#0f172a", zorder=2)
+    ax.add_feature(cfeature.BORDERS, linewidth=0.55, edgecolor="#334155", zorder=2)
 
     if not sub.empty:
         sc = ax.scatter(
@@ -174,11 +187,10 @@ def plot_rain_map(
             sub["lat"],
             c=sub["pioggia_mm"],
             cmap=RAIN_CMAP,
-            vmin=0.0,
-            vmax=120.0,
-            s=36,
+            norm=RAIN_NORM,
+            s=40,
             edgecolors="#0f172a",
-            linewidths=0.35,
+            linewidths=0.4,
             zorder=4,
             transform=ccrs.PlateCarree(),
         )
@@ -200,14 +212,15 @@ def plot_rain_map(
                     ha="center",
                     va="center",
                     color="#0f172a",
-                    bbox=dict(boxstyle="round,pad=0.13", fc="white", ec="#64748b", lw=0.35, alpha=0.86),
+                    bbox=dict(boxstyle="round,pad=0.13", fc="white", ec="#475569", lw=0.35, alpha=0.88),
                     zorder=5,
                     transform=ccrs.PlateCarree(),
                 )
 
-        cbar = plt.colorbar(sc, ax=ax, shrink=0.68, pad=0.025)
-        cbar.set_ticks([0, 10, 20, 40, 60, 80, 100, 120])
-        cbar.set_label("Precipitazioni giornaliere (mm)")
+        cbar = plt.colorbar(sc, ax=ax, shrink=0.72, pad=0.025)
+        cbar.set_ticks(TICKS_MM)
+        cbar.set_ticklabels([str(t) for t in TICKS_MM])
+        cbar.set_label("Precipitazioni giornaliere (mm — scala 0–1000)")
 
     stamp = datetime.now(ROME_TZ).strftime("%d/%m/%Y %H:%M %Z")
     ax.set_title(f"{title} ({len(sub)} stazioni) — {stamp}", fontsize=11, fontweight="bold")
@@ -257,5 +270,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
 
